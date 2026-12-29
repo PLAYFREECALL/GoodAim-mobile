@@ -1,0 +1,658 @@
+import type { ScenarioEntry } from '@sim/types';
+
+export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
+  // 1. FREE PRACTICE (自由练习 — Kingdom Range from Screenshot 3)
+  {
+    item: {
+      id: 'free-kingdom',
+      name: 'Free Practice',
+      nameTh: 'ฝึกอิสระ (Kingdom Range)',
+      description: 'Open Kingdom tactical range with cover walls, boxes, and bots for warming up movement and weapons freely.',
+      descriptionTh: 'สนามฝึก Kingdom แบบอิสระ มีกำแพงและจุดบังสำหรับซ้อมเดิน ยิง คุมแรงดีด และทดสอบ Sensitivity/Gyro',
+      category: 'free',
+      subMode: 'free',
+      type: 'basic',
+      mapId: 'kingdom',
+      shareCode: 'f001000000000001',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Free Practice', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1b2638', fogColor: '#141d2b', arenaSize: [30, 34] },
+        playerSpawn: { position: [0, 0, 11], yaw: 0 },
+        blocks: [
+          // Tactical Kingdom cover walls with red trim (matching Screenshot 3)
+          { position: [-5.5, 1.0, 2.5], size: [4.2, 2.0, 0.7], color: '#2b3444', material: 'metal' },
+          { position: [5.5, 1.0, 1.5], size: [4.6, 2.0, 0.7], color: '#2b3444', material: 'metal' },
+          { position: [0, 0.75, -1.5], size: [2.2, 1.5, 2.2], color: '#1f5a54', material: 'metal' },
+          { position: [-8.5, 1.4, -5.0], size: [2.6, 2.8, 2.6], color: '#333d4f', material: 'concrete' },
+          { position: [8.5, 1.4, -5.5], size: [2.6, 2.8, 2.6], color: '#333d4f', material: 'concrete' },
+          { position: [0, 1.6, -12.5], size: [12, 3.2, 0.8], color: '#252f3f', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'f1', kind: 'fixed', position: [-6, 0, -9], actorTemplateId: 'bot_still' },
+          { id: 'f2', kind: 'fixed', position: [-2.5, 0, -8.5], actorTemplateId: 'bot_strafe' },
+          { id: 'f3', kind: 'fixed', position: [2.5, 0, -8.5], actorTemplateId: 'bot_still' },
+          { id: 'f4', kind: 'fixed', position: [6, 0, -9], actorTemplateId: 'bot_strafe' },
+          { id: 'f5', kind: 'fixed', position: [0, 0, -5], actorTemplateId: 'bot_still' },
+        ],
+        actors: [
+          {
+            id: 'bot_still',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+          {
+            id: 'bot_strafe',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.5, distance: 3.0, counterStrafe: true },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          maxAlive: 5,
+          spawnInterval: 0.35,
+        },
+      },
+    },
+  },
+
+  // 2. SHOOTING TRAINING — PRACTICE MODE (练习模式 from Screenshot 2)
+  {
+    item: {
+      id: 'shooting-practice',
+      name: 'Practice Mode',
+      nameTh: 'โหมดฝึกยิง (Practice)',
+      description: 'Shoot bots freely with configurable kill goal (Unlimited / 50 / 100), Bot Armor (Off / 25 / 50), and Static or Moving bots.',
+      descriptionTh: 'ยิงบอทปรับแต่งได้ครบเหมือนในเกม: จำนวนเป้าหมาย (ไม่จำกัด/50/100), เกราะบอท (ปิด/25/50) และบอทนิ่ง/เคลื่อนที่',
+      category: 'shooting',
+      subMode: 'practice',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'a101000000000001',
+      defaultRank: 'off',
+      configurablePractice: true,
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Practice Mode', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1a2536', fogColor: '#141d2b', arenaSize: [28, 30] },
+        playerSpawn: { position: [0, 0, 9.5], yaw: 0 },
+        blocks: [
+          { position: [-11.5, 1.8, -2], size: [1.2, 3.6, 18], color: '#263142', material: 'metal' },
+          { position: [11.5, 1.8, -2], size: [1.2, 3.6, 18], color: '#263142', material: 'metal' },
+          { position: [0, 0.55, 5.5], size: [16, 1.1, 0.5], color: '#2e3a4c', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'p1', kind: 'area', position: [-6.5, 0, -5.5], size: [3.2, 0, 3.5], actorTemplateId: 'range_bot' },
+          { id: 'p2', kind: 'area', position: [-2.2, 0, -7.0], size: [3.2, 0, 3.5], actorTemplateId: 'range_bot' },
+          { id: 'p3', kind: 'area', position: [2.2, 0, -6.5], size: [3.2, 0, 3.5], actorTemplateId: 'range_bot' },
+          { id: 'p4', kind: 'area', position: [6.5, 0, -5.5], size: [3.2, 0, 3.5], actorTemplateId: 'range_bot' },
+          { id: 'p5', kind: 'area', position: [0, 0, -3.5], size: [7.0, 0, 2.5], actorTemplateId: 'range_bot' },
+        ],
+        actors: [
+          {
+            id: 'range_bot',
+            hp: 100,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          targetKillGoal: 0,
+          botArmor: 0,
+          botMoving: false,
+          maxAlive: 5,
+          spawnInterval: 0.25,
+        },
+      },
+    },
+  },
+
+  // 3. SHOOTING TRAINING — CHALLENGE MODE (挑战模式 from Screenshot 2)
+  {
+    item: {
+      id: 'shooting-challenge',
+      name: 'Challenge Mode (Flick)',
+      nameTh: 'โหมดท้าทาย (Challenge)',
+      description: 'Rapid one-by-one bot spawns across the range to train reaction speed and micro-flick accuracy.',
+      descriptionTh: 'บอทเกิดทีละตัวแบบรวดเร็ว ฝึกปฏิกิริยาและสะบัดเป้า (Flick) แข่งกับเวลา 60 วินาที',
+      category: 'shooting',
+      subMode: 'challenge',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'a102000000000002',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Challenge Mode', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1a2536', fogColor: '#141d2b', arenaSize: [28, 30] },
+        playerSpawn: { position: [0, 0, 9.5], yaw: 0 },
+        blocks: [
+          { position: [0, 0.55, 5.5], size: [14, 1.1, 0.45], color: '#2e3a4c', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'c1', kind: 'area', position: [0, 0, -6.5], size: [16, 0, 6], actorTemplateId: 'flick_bot' },
+        ],
+        actors: [
+          {
+            id: 'flick_bot',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          maxAlive: 1,
+          spawnInterval: 0.12,
+        },
+      },
+    },
+  },
+
+  // 4. SHOOTING TRAINING — RANKED MODE (排名模式 from Screenshot 2)
+  {
+    item: {
+      id: 'shooting-ranked',
+      name: 'Ranked Mode',
+      nameTh: 'โหมดจัดอันดับ (Ranked)',
+      description: '60s competitive drill with strafing bots that shoot back at your chosen Iron–Radiant rank. Records Personal Best.',
+      descriptionTh: 'โหมดแข่งคะแนน 60 วิ บอทสเตรฟและยิงสวนตามระดับ Rank (Iron–Radiant) พร้อมบันทึกสถิติสูงสุด',
+      category: 'shooting',
+      subMode: 'ranked',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'a103000000000003',
+      defaultRank: 'platinum',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Ranked Mode', mapTheme: 'kingdom' },
+        environment: { skyColor: '#192233', fogColor: '#121926', arenaSize: [28, 30] },
+        playerSpawn: { position: [0, 0, 9.5], yaw: 0 },
+        blocks: [
+          { position: [-4.5, 0.85, 2.5], size: [2.2, 1.7, 1.2], color: '#2b3444', material: 'concrete' },
+          { position: [4.5, 0.85, 2.5], size: [2.2, 1.7, 1.2], color: '#2b3444', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'r1', kind: 'area', position: [-6, 0, -6.5], size: [4, 0, 4], actorTemplateId: 'ranked_bot' },
+          { id: 'r2', kind: 'area', position: [0, 0, -7.5], size: [4, 0, 4], actorTemplateId: 'ranked_bot' },
+          { id: 'r3', kind: 'area', position: [6, 0, -6.5], size: [4, 0, 4], actorTemplateId: 'ranked_bot' },
+        ],
+        actors: [
+          {
+            id: 'ranked_bot',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.9, distance: 3.4, counterStrafe: true },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 3,
+          spawnInterval: 0.25,
+        },
+      },
+    },
+  },
+
+  // 5. SHOOTING TRAINING — ANTI-FLASH (背闪练习 from Screenshot 2 & openVaim)
+  {
+    item: {
+      id: 'shooting-antiflash',
+      name: 'Anti-Flash Practice',
+      nameTh: 'ฝึกหันหลบแฟลช (Anti-Flash)',
+      description: 'Turn away >= 120° before the flash pops, then snap back and eliminate the peeking bots.',
+      descriptionTh: 'ฝึกหันจอหนีแฟลช >= 120° ก่อนแฟลชแตก แล้วสะบัดเป้ากลับมายิงบอททันที (ทดสอบ Turn Assist / Speed Accel ได้ดีมาก)',
+      category: 'shooting',
+      subMode: 'antiflash',
+      type: 'flash',
+      mapId: 'kingdom',
+      shareCode: 'd5a8557a5d9537e3',
+      defaultRank: 'gold',
+    },
+    scene: {
+      authorNickname: 'openVaim Mobile Port',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Anti-Flash Practice', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1d2638', fogColor: '#151c29', arenaSize: [26, 28] },
+        playerSpawn: { position: [0, 0, 8], yaw: 0 },
+        blocks: [
+          { position: [-5.5, 1.8, -1.5], size: [4.0, 3.6, 1.2], color: '#2b3648', material: 'concrete' },
+          { position: [5.5, 1.8, -1.5], size: [4.0, 3.6, 1.2], color: '#2b3648', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'af1', kind: 'area', position: [-3.5, 0, -6], size: [3, 0, 2.5], actorTemplateId: 'flash_bot' },
+          { id: 'af2', kind: 'area', position: [3.5, 0, -6], size: [3, 0, 2.5], actorTemplateId: 'flash_bot' },
+        ],
+        actors: [
+          {
+            id: 'flash_bot',
+            hp: 100,
+            armor: 25,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.4, distance: 2.8, counterStrafe: true },
+              { kind: 'flash', flashInterval: 3.8 },
+              { kind: 'shooter' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          antiFlash: true,
+          healOnKill: true,
+          maxAlive: 2,
+          spawnInterval: 0.35,
+        },
+      },
+    },
+  },
+
+  // 6. ORB GRIDSHOT (from Screenshot 1 — 3 yellow orbs in Kingdom Bay)
+  {
+    item: {
+      id: 'orb-gridshot',
+      name: 'Target Orbs (Gridshot)',
+      nameTh: 'เป้าทรงกลม (Target Orbs)',
+      description: '3 floating yellow targets inside the Kingdom shooting bay — ideal for dialing in Touch & Gyro sensitivity.',
+      descriptionTh: 'เป้าทรงกลมสีเหลืองลอย 3 ลูกในห้องฝึก Kingdom ตามต้นฉบับ VALORANT Mobile เหมาะสำหรับจูน Sensitivity และ Gyro',
+      category: 'shooting',
+      subMode: 'orb',
+      type: 'basic',
+      mapId: 'kingdom',
+      shareCode: 'a106000000000006',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Target Orbs', mapTheme: 'kingdom' },
+        environment: { skyColor: '#283650', fogColor: '#1d283d', arenaSize: [24, 24] },
+        playerSpawn: { position: [0, 0, 7.5], yaw: 0 },
+        blocks: [
+          { position: [-8.5, 2.2, -1], size: [1.5, 4.4, 18], color: '#2b3648', material: 'metal' },
+          { position: [8.5, 2.2, -1], size: [1.5, 4.4, 18], color: '#2b3648', material: 'metal' },
+          { position: [0, 2.4, -8.5], size: [17, 4.8, 1.0], color: '#3b485e', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'o1', kind: 'area', position: [-3.2, 2.0, -4.5], size: [2.6, 1.6, 0.5], actorTemplateId: 'yellow_orb' },
+          { id: 'o2', kind: 'area', position: [0, 2.1, -4.5], size: [2.6, 1.6, 0.5], actorTemplateId: 'yellow_orb' },
+          { id: 'o3', kind: 'area', position: [3.2, 2.0, -4.5], size: [2.6, 1.6, 0.5], actorTemplateId: 'yellow_orb' },
+        ],
+        actors: [
+          {
+            id: 'yellow_orb',
+            hp: 1,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.36 },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'phantom',
+          playerMovable: false,
+          maxAlive: 3,
+          spawnInterval: 0.02,
+        },
+      },
+    },
+  },
+
+  // 7. AGENT TRAINING (英雄训练 — Peek & Counter-Strafe Duels)
+  {
+    item: {
+      id: 'agent-peek-drill',
+      name: 'Duelist Entry & Counter-Strafe',
+      nameTh: 'ฝึกจังหวะพีค & Counter-Strafe',
+      description: 'Practice wide-swinging cover, stopping dead-still in the accuracy deadzone, and one-tapping defenders.',
+      descriptionTh: 'ฝึกพีคออกจากที่กำบัง หยุดตัวด้วย Counter-Strafe ให้เป้าแม่น 100% แล้วยิงหัวบอท',
+      category: 'agent',
+      subMode: 'preaim',
+      type: 'aim',
+      mapId: 'ascent',
+      shareCode: 'a201000000000001',
+      defaultRank: 'silver',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Duelist Entry & Counter-Strafe', mapTheme: 'ascent' },
+        environment: { skyColor: '#4c76a8', fogColor: '#2f4562', arenaSize: [28, 32] },
+        playerSpawn: { position: [-5, 0, 10], yaw: -0.2 },
+        blocks: [
+          { position: [-1.5, 1.8, 5.5], size: [3.2, 3.6, 1.4], color: '#c9885b', material: 'concrete' },
+          { position: [3.5, 1.1, -1.0], size: [2.2, 2.2, 2.2], color: '#2b6c61', material: 'metal' },
+          { position: [-6.5, 1.5, -4.5], size: [2.5, 3.0, 2.5], color: '#b97b50', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'ag1', kind: 'fixed', position: [1.5, 0, -5.5], actorTemplateId: 'entry_bot' },
+          { id: 'ag2', kind: 'fixed', position: [6.5, 0, -3.5], actorTemplateId: 'entry_bot' },
+          { id: 'ag3', kind: 'fixed', position: [-3.5, 0, -8.5], actorTemplateId: 'entry_bot' },
+        ],
+        actors: [
+          {
+            id: 'entry_bot',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.4, distance: 2.2, counterStrafe: true },
+              { kind: 'shooter' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          healOnKill: true,
+          maxAlive: 3,
+          spawnInterval: 0.3,
+        },
+      },
+    },
+  },
+
+  // 8. SKILL TRAINING — BOT TRACKING (from openVaim `bot-tracking.json`)
+  {
+    item: {
+      id: 'skill-tracking',
+      name: 'Bot Tracking (ADAD)',
+      nameTh: 'ฝึกไล่เป้า (Bot Tracking)',
+      description: 'Keep your crosshair glued to an invincible ADAD counter-strafing bot for 60s. Ideal for Gyro smoothness.',
+      descriptionTh: 'ลากเป้าตามบอทที่สเตรฟซ้ายขวาต่อเนื่อง 60 วิ คะแนนเต็ม 36,000 เหมาะมากสำหรับฝึกความนิ่งของ Gyroscope',
+      category: 'skill',
+      subMode: 'tracking',
+      type: 'basic',
+      mapId: 'tracking',
+      shareCode: 'b07c4a1e8d2f0612',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'openVaim Mobile Port',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Bot Tracking', mapTheme: 'tracking' },
+        environment: { skyColor: '#1a2332', fogColor: '#141c28', arenaSize: [24, 24] },
+        playerSpawn: { position: [0, 0, 7], yaw: 0 },
+        blocks: [
+          { position: [0, 2.2, -9], size: [20, 4.4, 0.8], color: '#273244', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'tr1', kind: 'fixed', position: [0, 0, -4.5], actorTemplateId: 'track_bot' },
+        ],
+        actors: [
+          {
+            id: 'track_bot',
+            hp: 9999,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'strafe', speed: 5.4, distance: 6.5, counterStrafe: true }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'tracking',
+          weapon: 'vandal',
+          playerMovable: false,
+          targetsInvincible: true,
+          maxAlive: 1,
+        },
+      },
+    },
+  },
+
+  // 9. SKILL TRAINING — AIM RUSH BOXYARD (from openVaim `aim-rush-boxyard.json`)
+  {
+    item: {
+      id: 'skill-aimrush',
+      name: 'Aim Rush — Boxyard',
+      nameTh: 'Aim Rush (บอทบุกเป็นเวฟ)',
+      description: 'Bots rush you from multiple crate lanes. Stay mobile, clear angles fast, and survive.',
+      descriptionTh: 'บอทวิ่งพุ่งเข้ามาจากหลายมุมรอบลานกล่องไม้ ฝึกสลับเป้าไวและการยิงหลายตัวต่อเนื่อง',
+      category: 'skill',
+      subMode: 'aimrush',
+      type: 'basic',
+      mapId: 'boxyard',
+      shareCode: 'a17a008000000120',
+      defaultRank: 'silver',
+    },
+    scene: {
+      authorNickname: 'openVaim Mobile Port',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Aim Rush — Boxyard', mapTheme: 'boxyard' },
+        environment: { skyColor: '#25334a', fogColor: '#1b2638', arenaSize: [30, 30] },
+        playerSpawn: { position: [0, 0, 9], yaw: 0 },
+        blocks: [
+          { position: [-5, 1.0, 2], size: [2.2, 2.0, 2.2], color: '#8f6b47', material: 'wood' },
+          { position: [5, 1.0, 2], size: [2.2, 2.0, 2.2], color: '#8f6b47', material: 'wood' },
+          { position: [0, 1.0, -3], size: [2.6, 2.0, 2.6], color: '#1f5e56', material: 'metal' },
+          { position: [-7.5, 1.4, -6], size: [2.5, 2.8, 2.5], color: '#7a5c3d', material: 'wood' },
+          { position: [7.5, 1.4, -6], size: [2.5, 2.8, 2.5], color: '#7a5c3d', material: 'wood' },
+        ],
+        spawners: [
+          { id: 'ar1', kind: 'area', position: [-9, 0, -10], size: [3, 0, 3], actorTemplateId: 'rusher_bot' },
+          { id: 'ar2', kind: 'area', position: [0, 0, -11], size: [4, 0, 2], actorTemplateId: 'rusher_bot' },
+          { id: 'ar3', kind: 'area', position: [9, 0, -10], size: [3, 0, 3], actorTemplateId: 'rusher_bot' },
+          { id: 'ar4', kind: 'area', position: [-10, 0, -2], size: [2, 0, 4], actorTemplateId: 'rusher_bot' },
+          { id: 'ar5', kind: 'area', position: [10, 0, -2], size: [2, 0, 4], actorTemplateId: 'rusher_bot' },
+        ],
+        actors: [
+          {
+            id: 'rusher_bot',
+            hp: 100,
+            armor: 25,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [{ kind: 'patrol' }, { kind: 'shooter' }],
+          },
+        ],
+        rules: {
+          duration: 90,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 4,
+          spawnInterval: 0.45,
+        },
+      },
+    },
+  },
+
+  // 10. ATTACK / DEFENSE — ASCENT A-MAIN PRE-AIM (攻防训练)
+  {
+    item: {
+      id: 'preaim-ascent-a',
+      name: 'Ascent A-Main Pre-Aim',
+      nameTh: 'บุกเคลียร์มุม A-Main (Pre-Aim)',
+      description: 'Clear every common defender angle (Dice, Gen, Tree, Heaven-drop) like a real VALORANT attack round.',
+      descriptionTh: 'ซ้อมวางเป้าระดับหัวและเคลียร์มุมยอดฮิตตอนบุกเข้าไซท์ A (กล่อง Dice, Generator, Tree) สไตล์ Ascent',
+      category: 'attack_defense',
+      subMode: 'preaim',
+      type: 'aim',
+      mapId: 'ascent',
+      shareCode: 'e301000000000001',
+      defaultRank: 'platinum',
+    },
+    scene: {
+      authorNickname: 'openVaim Mobile Port',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Ascent A-Main Pre-Aim', mapTheme: 'ascent' },
+        environment: { skyColor: '#5c8bc2', fogColor: '#355072', arenaSize: [34, 38] },
+        playerSpawn: { position: [-6.5, 0, 14], yaw: -0.15 },
+        blocks: [
+          // A-Main entrance choke wall
+          { position: [-11, 2.0, 7.5], size: [6, 4.0, 1.5], color: '#c7885a', material: 'concrete' },
+          { position: [-0.5, 2.0, 7.5], size: [6.5, 4.0, 1.5], color: '#c7885a', material: 'concrete' },
+          // Dice box
+          { position: [-5.5, 1.1, 0.5], size: [2.4, 2.2, 2.4], color: '#2b6c61', material: 'metal' },
+          // Generator
+          { position: [2.0, 1.4, -2.5], size: [2.6, 2.8, 3.2], color: '#586270', material: 'metal' },
+          // Tree / Garden wall
+          { position: [9.5, 2.0, 1.5], size: [1.6, 4.0, 9.0], color: '#b87a4e', material: 'concrete' },
+          // Back site cover
+          { position: [-1.5, 1.1, -10.5], size: [4.2, 2.2, 1.8], color: '#a56e48', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'aa1', kind: 'fixed', position: [-2.8, 0, 1.0], actorTemplateId: 'site_holder' },
+          { id: 'aa2', kind: 'fixed', position: [4.8, 0, -2.5], actorTemplateId: 'site_holder' },
+          { id: 'aa3', kind: 'fixed', position: [6.8, 0, 2.2], actorTemplateId: 'site_peeker' },
+          { id: 'aa4', kind: 'fixed', position: [-6.5, 0, -6.5], actorTemplateId: 'site_holder' },
+          { id: 'aa5', kind: 'fixed', position: [1.2, 0, -12.5], actorTemplateId: 'site_peeker' },
+        ],
+        actors: [
+          {
+            id: 'site_holder',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'shooter' }],
+          },
+          {
+            id: 'site_peeker',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.6, distance: 2.4, counterStrafe: true },
+              { kind: 'shooter' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 90,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 5,
+          spawnInterval: 0.4,
+        },
+      },
+    },
+  },
+
+  // 11. ATTACK / DEFENSE — SITE HOLD (攻防训练)
+  {
+    item: {
+      id: 'hold-site-entry',
+      name: 'Site Hold vs Push',
+      nameTh: 'กันไซท์รับมือทีมบุก (Site Hold)',
+      description: 'Hold site cover while attackers wide-swing and rush from main and mid corridors.',
+      descriptionTh: 'ยืนกันไซท์รับมือบอทที่พีคและบุกเข้ามาจาก 2 ช่องทาง ฝึกจังหวะคุมมุมและสเปรย์ทรานส์เฟอร์',
+      category: 'attack_defense',
+      subMode: 'hold',
+      type: 'hold',
+      mapId: 'ascent',
+      shareCode: 'e302000000000002',
+      defaultRank: 'gold',
+    },
+    scene: {
+      authorNickname: 'openVaim Mobile Port',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Site Hold vs Push', mapTheme: 'ascent' },
+        environment: { skyColor: '#5680b5', fogColor: '#314968', arenaSize: [32, 34] },
+        playerSpawn: { position: [0, 0, 11], yaw: 0 },
+        blocks: [
+          { position: [-2.8, 1.1, 6.5], size: [2.2, 2.2, 2.2], color: '#2b6c61', material: 'metal' },
+          { position: [3.2, 1.1, 5.5], size: [2.0, 2.2, 2.0], color: '#8f6b47', material: 'wood' },
+          { position: [0, 2.0, -3.5], size: [6.0, 4.0, 1.4], color: '#c7885a', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'h1', kind: 'area', position: [-6.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'attacker_rush' },
+          { id: 'h2', kind: 'area', position: [6.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'attacker_rush' },
+          { id: 'h3', kind: 'fixed', position: [-4.5, 0, -5.5], actorTemplateId: 'attacker_peek' },
+          { id: 'h4', kind: 'fixed', position: [4.5, 0, -5.5], actorTemplateId: 'attacker_peek' },
+        ],
+        actors: [
+          {
+            id: 'attacker_rush',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'patrol' }, { kind: 'shooter' }],
+          },
+          {
+            id: 'attacker_peek',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.8, distance: 3.0, counterStrafe: true },
+              { kind: 'shooter' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 90,
+          scoring: 'clicking',
+          weapon: 'phantom',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 3,
+          spawnInterval: 0.6,
+        },
+      },
+    },
+  },
+];
+
+export function getScenarioById(id: string): ScenarioEntry | undefined {
+  return BUILTIN_SCENARIOS.find((s) => s.item.id === id);
+}

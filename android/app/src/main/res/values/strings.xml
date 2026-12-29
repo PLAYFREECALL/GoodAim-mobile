@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GoodAim Valm</string>
+    <string name="title_activity_main">GoodAim Valm</string>
+    <string name="package_name">com.goodaim.valm</string>
+    <string name="custom_url_scheme">com.goodaim.valm</string>
+</resources>
