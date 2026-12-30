@@ -7,6 +7,7 @@ import { renderCrosshair } from '@crosshair/renderer';
 import { UnifiedInputController } from '@input/controller';
 import { HapticsEngine } from '@input/haptics';
 import { nativeDevice } from '@input/nativeDevice';
+import { enterWebFullscreen, isIosBrowserTab, toggleWebFullscreen } from '@input/webFullscreen';
 import { SoundEngine } from '@render/audio';
 import { Engine3D } from '@render/engine3d';
 import { BUILTIN_SCENARIOS } from '@scenarios/builtin';
@@ -86,6 +87,7 @@ class GoodAimApp {
       this.scenarios,
       {
         onStartScenario: (entry, override) => {
+          void enterWebFullscreen();
           this.playlistQueue = [];
           this.startRound(entry, override);
         },
@@ -99,6 +101,7 @@ class GoodAimApp {
           this.hudEditorView.open();
         },
         onImportScenarioJson: (text) => this.importScenario(text),
+        onToggleFullscreen: () => this.handleToggleWebFullscreen(),
       },
     );
 
@@ -183,6 +186,7 @@ class GoodAimApp {
           }
         },
         onHapticTap: () => this.haptics.tap(),
+        onToggleFullscreen: () => this.handleToggleWebFullscreen(),
       },
     );
 
@@ -206,9 +210,13 @@ class GoodAimApp {
       });
     });
 
-    window.addEventListener('resize', () => this.engine3d.applySettings(this.store.get()));
+    const syncViewport = () => this.engine3d.applySettings(this.store.get());
+    window.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    document.addEventListener('fullscreenchange', () => window.setTimeout(syncViewport, 50));
+    document.addEventListener('webkitfullscreenchange', () => window.setTimeout(syncViewport, 50));
     window.addEventListener('orientationchange', () => {
-      window.setTimeout(() => this.engine3d.applySettings(this.store.get()), 120);
+      window.setTimeout(syncViewport, 120);
     });
 
     // Build initial lobby background arena (Kingdom Range) & sync native refresh rate
@@ -220,6 +228,20 @@ class GoodAimApp {
     requestAnimationFrame((now) => this.tick(now));
   }
 
+  private handleToggleWebFullscreen(): void {
+    if (isIosBrowserTab()) {
+      this.toast(
+        this.store.get().basic.language === 'th'
+          ? 'บน iPhone/iPad: กดแชร์ (Share) → เพิ่มไปยังหน้าจอโฮม เพื่อเล่นเต็มจอ 100%'
+          : 'On iOS Safari: tap Share → Add to Home Screen for 100% fullscreen',
+      );
+      return;
+    }
+    void toggleWebFullscreen().then(() => {
+      window.setTimeout(() => this.engine3d.applySettings(this.store.get()), 60);
+    });
+  }
+
   private applyRuntimeSettings(s: ReturnType<SettingsStore['get']>): void {
     this.engine3d.applySettings(s);
     nativeDevice.setTargetRefreshRate(s.audioVideo.fpsLimit);
@@ -229,6 +251,7 @@ class GoodAimApp {
   }
 
   private startPlaylist(playlistId: string): void {
+    void enterWebFullscreen();
     const pl = this.store.get().playlists.find((p) => p.id === playlistId);
     if (!pl || pl.items.length === 0) return;
     this.playlistQueue = [...pl.items];

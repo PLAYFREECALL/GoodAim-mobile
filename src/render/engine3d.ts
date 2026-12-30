@@ -577,8 +577,9 @@ export class Engine3D {
   }
 
   resize(resolutionScale = 0.95, quality: 'low' | 'medium' | 'high' | 'ultra' = this.qualityTier): void {
-    const w = Math.max(1, window.innerWidth);
-    const h = Math.max(1, window.innerHeight);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const w = Math.max(1, Math.round(vv?.width ?? window.innerWidth));
+    const h = Math.max(1, Math.round(vv?.height ?? window.innerHeight));
     const maxDpr =
       quality === 'low'
         ? 1.25
@@ -590,15 +591,16 @@ export class Engine3D {
     const rawDpr = Math.min(maxDpr, window.devicePixelRatio || 1);
     const effDpr = Math.max(0.5, rawDpr * Math.max(0.5, Math.min(1, resolutionScale)));
     this.renderer.setPixelRatio(effDpr);
-    this.renderer.setSize(w, h, false);
+    this.renderer.setSize(w, h, true);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
   getRenderResolutionInfo(): { widthPx: number; heightPx: number; pixelRatio: number } {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     const pr = this.renderer.getPixelRatio();
-    const w = Math.round(Math.max(1, window.innerWidth) * pr);
-    const h = Math.round(Math.max(1, window.innerHeight) * pr);
+    const w = Math.round(Math.max(1, vv?.width ?? window.innerWidth) * pr);
+    const h = Math.round(Math.max(1, vv?.height ?? window.innerHeight) * pr);
     return { widthPx: w, heightPx: h, pixelRatio: Number(pr.toFixed(2)) };
   }
 

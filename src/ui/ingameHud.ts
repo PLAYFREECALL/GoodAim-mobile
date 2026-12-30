@@ -1,4 +1,6 @@
 import type { UnifiedInputController } from '@input/controller';
+import { nativeDevice } from '@input/nativeDevice';
+import { isIosBrowserTab, isWebFullscreenSupported } from '@input/webFullscreen';
 import type { DrillRoundEngine } from '@sim/round';
 import { PLAYABLE_WEAPONS, WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { WeaponId } from '@sim/types';
@@ -15,6 +17,7 @@ export interface InGameHudCallbacks {
   onReload: () => void;
   onRequestPointerLock: () => void;
   onHapticTap?: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 type PointerRole = 'joystick' | 'aim' | 'fireRight' | 'fireLeft' | 'jump' | 'crouch';
@@ -174,6 +177,11 @@ export class InGameHudView {
       </div>
 
       <div class="hud-top-right">
+        ${
+          !nativeDevice.isNativeAndroid() && (isWebFullscreenSupported() || isIosBrowserTab())
+            ? `<div role="button" class="hud-util-btn" id="hud-btn-fullscreen" aria-label="Fullscreen">${ICONS.fullscreen}</div>`
+            : ''
+        }
         <div role="button" class="hud-util-btn" id="hud-btn-weapon" aria-label="Weapon">${ICONS.weaponRifle}<span>${lang === 'th' ? 'ปืน' : 'Gun'}</span></div>
         <div role="button" class="hud-util-btn" id="hud-btn-restart" aria-label="Restart">${ICONS.restart}<span>${lang === 'th' ? 'ใหม่' : 'Rst'}</span></div>
         <div role="button" class="hud-util-btn" id="hud-btn-settings" aria-label="Settings">${ICONS.settings}</div>
@@ -622,6 +630,7 @@ export class InGameHudView {
     onUtilTap('#hud-btn-exit', () => this.callbacks.onExit());
     onUtilTap('#hud-btn-restart', () => this.callbacks.onRestart());
     onUtilTap('#hud-btn-settings', () => this.callbacks.onOpenSettings());
+    onUtilTap('#hud-btn-fullscreen', () => this.callbacks.onToggleFullscreen?.());
     onTap('#hud-btn-weapon', () => {
       this.weaponDrawerOpen = !this.weaponDrawerOpen;
       this.root.querySelector('#weapon-drawer')?.classList.toggle('hidden', !this.weaponDrawerOpen);

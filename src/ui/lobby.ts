@@ -3,6 +3,8 @@ import { PLAYABLE_WEAPONS, WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { RoundConfigOverride } from '@sim/round';
 import type { EnemyRank, ScenarioEntry, TrainingCategory, WeaponId } from '@sim/types';
 import type { SettingsStore } from '@state/settings';
+import { nativeDevice } from '@input/nativeDevice';
+import { isIosBrowserTab, isWebFullscreenSupported } from '@input/webFullscreen';
 import { t } from './i18n';
 import { ICONS } from './icons';
 
@@ -12,6 +14,7 @@ export interface LobbyCallbacks {
   onOpenSettings: (initialTab?: 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair' | 'packs') => void;
   onOpenHudEditor: () => void;
   onImportScenarioJson: (jsonText: string) => void;
+  onToggleFullscreen?: () => void;
 }
 
 export class LobbyView {
@@ -144,6 +147,11 @@ export class LobbyView {
           </div>
         </div>
         <div class="lobby-actions">
+          ${
+            !nativeDevice.isNativeAndroid() && (isWebFullscreenSupported() || isIosBrowserTab())
+              ? `<button class="btn-secondary btn-ico" data-act="fullscreen" title="Fullscreen">${ICONS.fullscreen}<span>${lang === 'th' ? 'เต็มจอ' : 'Full'}</span></button>`
+              : ''
+          }
           <button class="btn-secondary btn-ico" data-act="benchmark">${ICONS.benchmark}<span>${lang === 'th' ? 'วัดระดับ' : 'Benchmark'}</span></button>
           <button class="btn-secondary btn-ico btn-teal" data-act="packs">${ICONS.packDownload}<span>${t(lang, 'packsBtn')}</span></button>
           <button class="btn-secondary btn-ico" data-act="hud">${ICONS.hudGrid}<span>${lang === 'th' ? 'เลย์เอาต์' : 'HUD'}</span></button>
@@ -478,6 +486,7 @@ export class LobbyView {
         else if (act === 'playlist') this.callbacks.onStartPlaylist('warmup-daily');
         else if (act === 'benchmark') this.callbacks.onStartPlaylist('baseline-benchmark');
         else if (act === 'import') fileInput?.click();
+        else if (act === 'fullscreen') this.callbacks.onToggleFullscreen?.();
       };
     });
 
