@@ -142,5 +142,18 @@ describe('VALORANT Mobile Touch & Gyroscope Sensitivity Engine', () => {
     });
     expect(normal.yawDeg).toBeLessThan(0); // inverted X
     expect(firing.yawDeg).toBeCloseTo(normal.yawDeg * 0.5, 4);
+
+    // Pre-integrated native Android 400Hz delta mode
+    sens.gyro.invertX = false;
+    sens.gyro.overallPercent = 50; // 50% * 3.0 = 1.5x gain
+    sens.gyro.verticalRatioPercent = 60;
+    const integrated = computeGyroLookDelta(sens.gyro, {
+      deltaYawDeg: 2.0,
+      deltaPitchDeg: -2.0,
+      firing: false,
+      zoom: 1,
+    });
+    expect(integrated.yawDeg).toBeCloseTo(3.0, 4);
+    expect(integrated.pitchDeg).toBeCloseTo(-1.8, 4);
   });
 });

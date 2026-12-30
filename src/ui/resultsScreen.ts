@@ -1,16 +1,21 @@
+import { computeBenchmarkGrade } from '@sim/rulesets/drills';
 import type { RoundResult } from '@sim/types';
-import type { SettingsStore } from '@state/settings';
+import type { ScenarioBaselineStats, SettingsStore } from '@state/settings';
 import { t } from './i18n';
+import { ICONS } from './icons';
+import { exportOrShareResultCard } from './resultCardExporter';
 
 export interface ResultsCallbacks {
   onPlayAgain: () => void;
   onBackLobby: () => void;
   onNextPlaylistItem?: () => void;
+  onToast?: (msg: string) => void;
 }
 
 /**
- * Post-Round Results Screen with openVaim-style Position Map Replay
- * and 5-second Playlist Auto-Next countdown.
+ * Post-Round Results Screen with VALORANT Benchmark Grade (IRON -> RADIANT),
+ * Personal Baseline Delta & progress history, openVaim-style Position Map Replay,
+ * Tactical Result Share Card (Save PNG / Gallery / Share), and 5-second Playlist Auto-Next.
  */
 export class ResultsView {
   private root: HTMLElement;
@@ -28,7 +33,12 @@ export class ResultsView {
     this.callbacks = callbacks;
   }
 
-  show(result: RoundResult, isNewBest: boolean, playlistRemaining = 0): void {
+  show(
+    result: RoundResult,
+    isNewBest: boolean,
+    playlistRemaining = 0,
+    baselineStats?: ScenarioBaselineStats,
+  ): void {
     this.stopTimers();
     this.replayPlaying = true;
     this.replayIndex = 0;
@@ -36,16 +46,114 @@ export class ResultsView {
 
     const lang = this.store.get().basic.language;
     const best = this.store.getBestScore(result.scenarioId, result.rank);
+    const grade = computeBenchmarkGrade(result);
+    const stats = baselineStats ?? this.store.getBaselineStats(result.scenarioId, result.rank);
+
+    // Baseline comparison summary
+    let baselineHtml = '';
+    if (stats.baseline && stats.totalRuns > 1) {
+      if (result.isReactionMode && stats.baseline.avgReactionMs > 0 && result.avgReactionMs > 0) {
+        const diffMs = result.avgReactionMs - stats.baseline.avgReactionMs;
+        const faster = diffMs <= 0;
+        const color = faster ? 'var(--val-cyan)' : 'var(--val-red)';
+        baselineHtml = `
+          <span style="color:${color};font-weight:800;">
+            ${faster ? `${diffMs}ms (${lang === 'th' ? 'เร็วกว่า Baseline!' : 'faster vs Baseline!'})` : `+${diffMs}ms (${lang === 'th' ? 'ช้ากว่า Baseline' : 'slower vs Baseline'})`}
+          </span>
+          <span style="color:var(--text-muted);margin-left:6px;">
+            • Baseline: ${stats.baseline.avgReactionMs}ms • ${lang === 'th' ? 'เร็วสุด' : 'Best'}: ${stats.bestReactionMs > 0 ? `${stats.bestReactionMs}ms` : '—'}
+          </span>
+        `;
+      } else if (stats.baseline.score > 0) {
+        const pct = Math.round(((result.score - stats.baseline.score) / stats.baseline.score) * 100);
+        const up = pct >= 0;
+        const color = up ? 'var(--val-cyan)' : 'var(--val-red)';
+        baselineHtml = `
+          <span style="color:${color};font-weight:800;">
+            ${up ? `+${pct}%` : `${pct}%`} ${lang === 'th' ? 'เทียบ Baseline' : 'vs Baseline'}
+          </span>
+          <span style="color:var(--text-muted);margin-left:6px;">
+            • Baseline: ${stats.baseline.score.toLocaleString()} (${stats.totalRuns} ${lang === 'th' ? 'รอบ' : 'runs'})
+          </span>
+        `;
+      }
+    } else {
+      baselineHtml = `<span class="inline-ico" style="color:var(--val-gold);font-weight:700;">${ICONS.star}<span>${lang === 'th' ? 'บันทึกเป็น Personal Baseline แรกของด่านนี้แล้ว' : 'Saved as your initial Personal Baseline'}</span></span>`;
+    }
+
+    // Mini recent-runs progress bars (up to 8 runs)
+    const recent = stats.recent;
+    const maxRecentVal = Math.max(
+      1,
+      ...recent.map((r) => (result.isReactionMode ? Math.max(100, 750 - (r.avgReactionMs || 700)) : r.score)),
+    );
+    const barsHtml =
+      recent.length > 1
+        ? `
+      <div style="display:flex;align-items:flex-end;gap:4px;height:30px;margin-top:4px;" title="${lang === 'th' ? 'กราฟพัฒนาการรอบล่าสุด' : 'Recent runs progress'}">
+        ${recent
+          .map((r, i) => {
+            const val = result.isReactionMode ? Math.max(60, 750 - (r.avgReactionMs || 700)) : r.score;
+            const hPct = Math.max(18, Math.round((val / maxRecentVal) * 100));
+            const isLast = i === recent.length - 1;
+            const isBase = i === 0;
+            const bg = isLast ? 'var(--val-cyan)' : isBase ? 'var(--val-gold)' : 'rgba(255,255,255,0.28)';
+            return `<div style="flex:1;height:${hPct}%;background:${bg};border-radius:1px 1px 0 0;min-width:10px;" title="${result.isReactionMode ? `${r.avgReactionMs}ms` : r.score.toLocaleString()}"></div>`;
+          })
+          .join('')}
+      </div>`
+        : '';
+
+    const statBoxes = result.isReactionMode
+      ? `
+        <div class="stat-box">
+          <div class="stat-box-label">AVG REACTION</div>
+          <div class="stat-box-val" style="color:var(--val-cyan);">${result.avgReactionMs > 0 ? `${result.avgReactionMs}ms` : '—'}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">BEST REACTION</div>
+          <div class="stat-box-val" style="color:var(--val-gold);">${result.bestReactionMs > 0 ? `${result.bestReactionMs}ms` : '—'}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">HITS / TRIALS</div>
+          <div class="stat-box-val">${result.kills}/${result.kills + result.reactionMisses}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">FALSE STARTS</div>
+          <div class="stat-box-val" style="color:${result.falseStarts > 0 ? 'var(--val-red)' : '#fff'};">${result.falseStarts}</div>
+        </div>
+      `
+      : `
+        <div class="stat-box">
+          <div class="stat-box-label">KILLS</div>
+          <div class="stat-box-val">${result.kills}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">ACCURACY</div>
+          <div class="stat-box-val">${result.accuracy}%</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">HEADSHOT %</div>
+          <div class="stat-box-val" style="color:var(--val-red);">${result.headshotPct}%</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-box-label">AVG / BEST RT</div>
+          <div class="stat-box-val" style="font-size:14px;">${result.avgReactionMs > 0 ? `${result.avgReactionMs}ms` : '—'}${result.bestReactionMs > 0 ? ` <small style="color:var(--val-cyan);font-size:10px;">(${result.bestReactionMs})</small>` : ''}</div>
+        </div>
+      `;
 
     this.root.innerHTML = `
       <div class="results-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);padding-bottom:8px;">
           <div>
-            <div style="font-size:18px;font-weight:900;color:#fff;">
-              ${result.scenarioName}
-              ${isNewBest ? '<span style="color:var(--val-gold);font-size:12px;margin-left:8px;">★ NEW PB!</span>' : ''}
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:17px;font-weight:900;color:#fff;">${result.scenarioName}</span>
+              <span class="rank-chip" style="padding:2px 8px;font-size:11px;border-color:${grade.color};color:${grade.color};background:rgba(15,25,35,0.8);">
+                ${grade.label} • ${grade.rating}/100
+              </span>
+              ${isNewBest ? `<span class="inline-ico" style="color:var(--val-gold);font-size:12px;font-weight:800;">${ICONS.star}<span>NEW PB</span></span>` : ''}
             </div>
-            <div style="font-size:11px;color:var(--text-muted);">
+            <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
               Rank: ${result.rank.toUpperCase()} • ${result.elapsedSeconds}s ${result.playerDied ? '• ELIMINATED' : ''}
             </div>
           </div>
@@ -55,42 +163,34 @@ export class ResultsView {
           </div>
         </div>
 
+        <div style="font-size:11px;background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);padding:6px 10px;">
+          <div>${baselineHtml}</div>
+          ${barsHtml}
+        </div>
+
         <div class="results-grid">
-          <div class="stat-box">
-            <div class="stat-box-label">KILLS</div>
-            <div class="stat-box-val">${result.kills}</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-box-label">ACCURACY</div>
-            <div class="stat-box-val">${result.accuracy}%</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-box-label">HEADSHOT %</div>
-            <div class="stat-box-val" style="color:var(--val-red);">${result.headshotPct}%</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-box-label">AVG REACTION</div>
-            <div class="stat-box-val">${result.avgReactionMs > 0 ? `${result.avgReactionMs}ms` : '—'}</div>
-          </div>
+          ${statBoxes}
         </div>
 
         <div class="replay-wrap">
           <canvas class="replay-canvas" id="res-replay-canvas" width="220" height="180"></canvas>
           <div style="display:flex;flex-direction:column;gap:8px;">
             <div style="font-size:12px;font-weight:700;color:#fff;">
-              ${lang === 'th' ? 'Position Map Replay (10Hz)' : 'Position Map Replay (10Hz)'}
+              Position Map Replay (10Hz)
             </div>
             <div style="font-size:11px;color:var(--text-muted);">
               ${lang === 'th' ? 'จุดเขียว = ผู้เล่น | จุดแดง = บอท | เส้น = จังหวะยิง' : 'Cyan = Player | Red = Bots | Lines = Shots'}
               ${result.flashesDodged + result.flashesBlinded > 0 ? `<br/>Anti-Flash Dodged: <b style="color:var(--val-cyan);">${result.flashesDodged}</b> / Blinded: ${result.flashesBlinded}` : ''}
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
-              <button class="btn-secondary" id="res-replay-toggle">⏸ Pause</button>
+              <button class="btn-secondary btn-ico" id="res-replay-toggle">${ICONS.pause}<span>Pause</span></button>
               <input type="range" class="val-range" id="res-replay-scrub" min="0" max="${Math.max(0, result.replay.samples.length - 1)}" value="0" />
             </div>
-            <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:7px;margin-top:6px;flex-wrap:wrap;">
               <button class="btn-primary" id="res-again-btn">${t(lang, 'playAgain')}</button>
               <button class="btn-secondary" id="res-lobby-btn">${t(lang, 'backLobby')}</button>
+              <button class="btn-secondary btn-ico" id="res-save-card-btn" title="${lang === 'th' ? 'บันทึกภาพการ์ดสรุปผล PNG' : 'Save Tactical Result Card PNG'}">${ICONS.imageSave}<span>${lang === 'th' ? 'บันทึกการ์ด PNG' : 'Save PNG'}</span></button>
+              <button class="btn-secondary btn-ico" id="res-share-card-btn" title="${lang === 'th' ? 'แชร์การ์ดสรุปผล' : 'Share Result Card'}">${ICONS.share}<span>${lang === 'th' ? 'แชร์ผล' : 'Share'}</span></button>
               ${
                 playlistRemaining > 0
                   ? `<button class="btn-primary" id="res-next-btn" style="background:var(--val-cyan);color:#0f1923;">NEXT (<span id="res-countdown">5</span>s)</button>`
@@ -101,6 +201,47 @@ export class ResultsView {
         </div>
       </div>
     `;
+
+    const pausePlaylistCountdown = () => {
+      if (this.playlistTimer !== null) {
+        window.clearInterval(this.playlistTimer);
+        this.playlistTimer = null;
+      }
+    };
+
+    const handleCardExport = async (mode: 'save' | 'share') => {
+      pausePlaylistCountdown();
+      try {
+        const outcome = await exportOrShareResultCard(
+          result,
+          grade,
+          isNewBest,
+          stats,
+          this.store.get(),
+          mode,
+        );
+        if (outcome === 'gallery') {
+          this.callbacks.onToast?.(
+            lang === 'th'
+              ? 'บันทึกการ์ดลงคลังภาพ (Pictures/GoodAimValm) แล้ว!'
+              : 'Saved card to Gallery (Pictures/GoodAimValm)!',
+          );
+        } else if (outcome === 'shared') {
+          this.callbacks.onToast?.(lang === 'th' ? 'แชร์การ์ดสรุปผลสำเร็จ!' : 'Shared Tactical Result Card!');
+        } else if (outcome === 'downloaded') {
+          this.callbacks.onToast?.(lang === 'th' ? 'ดาวน์โหลดไฟล์ PNG การ์ดสรุปผลแล้ว!' : 'Downloaded Tactical Result Card PNG!');
+        }
+      } catch {
+        this.callbacks.onToast?.(lang === 'th' ? 'ไม่สามารถบันทึกการ์ดได้' : 'Failed to export result card');
+      }
+    };
+
+    this.root.querySelector('#res-save-card-btn')?.addEventListener('click', () => {
+      void handleCardExport('save');
+    });
+    this.root.querySelector('#res-share-card-btn')?.addEventListener('click', () => {
+      void handleCardExport('share');
+    });
 
     this.root.querySelector('#res-again-btn')?.addEventListener('click', () => {
       this.hide();
@@ -121,7 +262,7 @@ export class ResultsView {
     if (toggleBtn) {
       toggleBtn.onclick = () => {
         this.replayPlaying = !this.replayPlaying;
-        toggleBtn.textContent = this.replayPlaying ? '⏸ Pause' : '▶ Play';
+        toggleBtn.innerHTML = this.replayPlaying ? `${ICONS.pause}<span>Pause</span>` : `${ICONS.play}<span>Play</span>`;
       };
     }
     if (scrub) {

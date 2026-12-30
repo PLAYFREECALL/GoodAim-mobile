@@ -118,7 +118,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           duration: 0,
           scoring: 'clicking',
           weapon: 'vandal',
-          playerMovable: true,
+          playerMovable: false,
           targetKillGoal: 0,
           botArmor: 0,
           botMoving: false,
@@ -170,7 +170,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           duration: 60,
           scoring: 'clicking',
           weapon: 'vandal',
-          playerMovable: true,
+          playerMovable: false,
           maxAlive: 1,
           spawnInterval: 0.12,
         },
@@ -191,7 +191,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       type: 'aim',
       mapId: 'kingdom',
       shareCode: 'a103000000000003',
-      defaultRank: 'platinum',
+      defaultRank: 'silver',
     },
     scene: {
       authorNickname: 'GoodAim Valm',
@@ -249,7 +249,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       type: 'flash',
       mapId: 'kingdom',
       shareCode: 'd5a8557a5d9537e3',
-      defaultRank: 'gold',
+      defaultRank: 'iron',
     },
     scene: {
       authorNickname: 'openVaim Mobile Port',
@@ -524,7 +524,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       type: 'aim',
       mapId: 'ascent',
       shareCode: 'e301000000000001',
-      defaultRank: 'platinum',
+      defaultRank: 'iron',
     },
     scene: {
       authorNickname: 'openVaim Mobile Port',
@@ -647,6 +647,283 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           healOnKill: true,
           maxAlive: 3,
           spawnInterval: 0.6,
+        },
+      },
+    },
+  },
+
+  // 12. SHOOTING TRAINING — DOUBLE SHOT (2-Tap Burst Control)
+  {
+    item: {
+      id: 'shooting-doubleshot',
+      name: 'Double Shot (2-Tap Burst)',
+      nameTh: 'ฝึกยิงเบิร์ส 2 นัด (Double Shot)',
+      description: 'Each bot requires exactly 2 valid hits to eliminate. Master VALORANT 2-bullet bursts and recoil reset.',
+      descriptionTh: 'บอททุกตัวต้องยิงโดนครบ 2 นัดพอดีถึงจะตาย ฝึกจังหวะเบิร์ส 2 นัดและคุมแรงดีดสไตล์ VALORANT',
+      category: 'shooting',
+      subMode: 'doubleshot',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'o101000000000012',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Double Shot (2-Tap Burst)', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1a2536', fogColor: '#141d2b', arenaSize: [28, 30] },
+        playerSpawn: { position: [0, 0, 9.5], yaw: 0 },
+        blocks: [
+          { position: [-10.5, 1.8, -2], size: [1.2, 3.6, 18], color: '#263142', material: 'metal' },
+          { position: [10.5, 1.8, -2], size: [1.2, 3.6, 18], color: '#263142', material: 'metal' },
+          { position: [0, 0.55, 5.5], size: [15, 1.1, 0.45], color: '#2e3a4c', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'ds1', kind: 'area', position: [-5.0, 0, -5.5], size: [3.2, 0, 2.5], actorTemplateId: 'double_bot' },
+          { id: 'ds2', kind: 'area', position: [0, 0, -6.5], size: [3.4, 0, 2.5], actorTemplateId: 'double_bot' },
+          { id: 'ds3', kind: 'area', position: [5.0, 0, -5.5], size: [3.2, 0, 2.5], actorTemplateId: 'double_bot' },
+        ],
+        actors: [
+          {
+            id: 'double_bot',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: false,
+          requiredHitsToKill: 2,
+          maxAlive: 3,
+          spawnInterval: 0.08,
+        },
+      },
+    },
+  },
+
+  // 13. SHOOTING TRAINING — MICRO CORRECTION (Tight Cluster)
+  {
+    item: {
+      id: 'shooting-micro-correction',
+      name: 'Micro Correction (Tight Cluster)',
+      nameTh: 'ฝึกแก้เป้าระยะสั้น (Micro Correction)',
+      description: 'Targets spawn tightly clustered at medium-long range so every kill trains small micro-adjustments on Touch & Gyro.',
+      descriptionTh: 'บอทเกิดเกาะกลุ่มแคบๆ ระยะกลาง-ไกล บังคับให้ฝึกขยับเป้าแก้ระยะสั้น (Micro-Adjust) ด้วยนิ้วและ Gyroscope',
+      category: 'shooting',
+      subMode: 'micro',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'o102000000000013',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Micro Correction', mapTheme: 'kingdom' },
+        environment: { skyColor: '#192434', fogColor: '#131c29', arenaSize: [28, 34] },
+        playerSpawn: { position: [0, 0, 11.5], yaw: 0 },
+        blocks: [
+          { position: [-6.5, 1.8, -2], size: [3.5, 3.6, 1.2], color: '#273345', material: 'metal' },
+          { position: [6.5, 1.8, -2], size: [3.5, 3.6, 1.2], color: '#273345', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'mc1', kind: 'area', position: [-1.15, 0, -5.0], size: [0.95, 0, 1.4], actorTemplateId: 'micro_bot' },
+          { id: 'mc2', kind: 'area', position: [0.0, 0, -5.6], size: [0.95, 0, 1.4], actorTemplateId: 'micro_bot' },
+          { id: 'mc3', kind: 'area', position: [1.15, 0, -5.0], size: [0.95, 0, 1.4], actorTemplateId: 'micro_bot' },
+        ],
+        actors: [
+          {
+            id: 'micro_bot',
+            hp: 100,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: false,
+          maxAlive: 3,
+          spawnInterval: 0.04,
+        },
+      },
+    },
+  },
+
+  // 14. SKILL TRAINING — REACTION SPEED TEST (CLOSE RANGE)
+  {
+    item: {
+      id: 'reaction-close',
+      name: 'Reaction Speed — Close Range',
+      nameTh: 'ทดสอบรีแอคชัน — ระยะใกล้ (ms)',
+      description: 'Hold the close doorway angle and click the instant a bot appears (15 trials). Choose Rank for 5 speed tiers (750ms → 230ms).',
+      descriptionTh: 'เล็งดักมุมประตูระยะใกล้แล้วยิงทันทีที่บอทโผล่ (15 รอบ) วัดความไวเป็น ms เลือก Rank เพื่อปรับความยาก 5 ระดับ (750ms → 230ms)',
+      category: 'skill',
+      subMode: 'reaction',
+      type: 'hold',
+      mapId: 'kingdom',
+      shareCode: 'o201000000000014',
+      defaultRank: 'gold',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Reaction Speed — Close', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1b2638', fogColor: '#141d2b', arenaSize: [22, 24] },
+        playerSpawn: { position: [0, 0, 5.5], yaw: 0 },
+        blocks: [
+          // Tight doorway framing the close peek lane (~8m ahead)
+          { position: [-3.8, 2.0, -1.2], size: [5.0, 4.0, 1.2], color: '#2b3648', material: 'metal' },
+          { position: [3.8, 2.0, -1.2], size: [5.0, 4.0, 1.2], color: '#2b3648', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'rc1', kind: 'area', position: [0, 0, -2.8], size: [1.5, 0, 0.4], actorTemplateId: 'react_close_bot' },
+        ],
+        actors: [
+          {
+            id: 'react_close_bot',
+            hp: 100,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: false,
+          reactionMode: true,
+          reactionDelayRange: [0.85, 2.3],
+          reactionTrials: 15,
+          maxAlive: 1,
+        },
+      },
+    },
+  },
+
+  // 15. SKILL TRAINING — REACTION SPEED TEST (LONG RANGE)
+  {
+    item: {
+      id: 'reaction-long',
+      name: 'Reaction Speed — Long Range',
+      nameTh: 'ทดสอบรีแอคชัน — ระยะไกล (ms)',
+      description: 'Hold a long Ascent corridor angle (21m) and snap-fire the moment the bot peeks (15 trials, 5 difficulty tiers).',
+      descriptionTh: 'ดักมุมทางยาว Ascent ระยะไกล (21 เมตร) แล้วยิงทันทีที่บอทโผล่ (15 รอบ) ฝึกทั้งรีแอคชันและความนิ่งระยะไกล',
+      category: 'skill',
+      subMode: 'reaction',
+      type: 'hold',
+      mapId: 'ascent',
+      shareCode: 'o202000000000015',
+      defaultRank: 'gold',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Reaction Speed — Long', mapTheme: 'ascent' },
+        environment: { skyColor: '#5680b5', fogColor: '#314968', arenaSize: [28, 36] },
+        playerSpawn: { position: [0, 0, 12.5], yaw: 0 },
+        blocks: [
+          // Long Ascent A-Long / Mid corridor walls framing a narrow peek gap
+          { position: [-5.5, 2.2, -5.0], size: [7.6, 4.4, 1.4], color: '#c7885a', material: 'concrete' },
+          { position: [5.5, 2.2, -5.0], size: [7.6, 4.4, 1.4], color: '#c7885a', material: 'concrete' },
+          { position: [-8.5, 1.8, 3.5], size: [1.6, 3.6, 15.0], color: '#b87a4e', material: 'concrete' },
+          { position: [8.5, 1.8, 3.5], size: [1.6, 3.6, 15.0], color: '#b87a4e', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'rl1', kind: 'area', position: [0, 0, -8.5], size: [2.2, 0, 0.5], actorTemplateId: 'react_long_bot' },
+        ],
+        actors: [
+          {
+            id: 'react_long_bot',
+            hp: 100,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: false,
+          reactionMode: true,
+          reactionDelayRange: [0.95, 2.5],
+          reactionTrials: 15,
+          maxAlive: 1,
+        },
+      },
+    },
+  },
+
+  // 16. SKILL TRAINING — AIM BENCHMARK (BASELINE GRADE TEST)
+  {
+    item: {
+      id: 'skill-benchmark',
+      name: 'Aim Benchmark (Baseline Grade)',
+      nameTh: 'วัดระดับความแม่น (Aim Benchmark)',
+      description: 'Standardized 60s mixed static & strafing evaluation. Calculates your IRON–RADIANT grade and tracks progress vs Personal Baseline.',
+      descriptionTh: 'ด่านทดสอบมาตรฐาน 60 วิ (บอทนิ่ง + สเตรฟผสม) สรุปเกรด IRON–RADIANT พร้อมกราฟเทียบพัฒนาการกับ Baseline ของคุณเอง',
+      category: 'skill',
+      subMode: 'benchmark',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'o203000000000016',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Aim Benchmark', mapTheme: 'kingdom' },
+        environment: { skyColor: '#1a2538', fogColor: '#121b29', arenaSize: [28, 32] },
+        playerSpawn: { position: [0, 0, 10.0], yaw: 0 },
+        blocks: [
+          { position: [-11.5, 1.8, -2], size: [1.2, 3.6, 20], color: '#263142', material: 'metal' },
+          { position: [11.5, 1.8, -2], size: [1.2, 3.6, 20], color: '#263142', material: 'metal' },
+          { position: [0, 0.55, 6.0], size: [16, 1.1, 0.45], color: '#2e3a4c', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'bm1', kind: 'area', position: [-5.5, 0, -5.5], size: [3.2, 0, 3.0], actorTemplateId: 'bench_static' },
+          { id: 'bm2', kind: 'area', position: [0, 0, -7.2], size: [3.6, 0, 2.5], actorTemplateId: 'bench_strafe' },
+          { id: 'bm3', kind: 'area', position: [5.5, 0, -5.5], size: [3.2, 0, 3.0], actorTemplateId: 'bench_static' },
+        ],
+        actors: [
+          {
+            id: 'bench_static',
+            hp: 100,
+            armor: 25,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+          {
+            id: 'bench_strafe',
+            hp: 100,
+            armor: 25,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.5, distance: 3.0, counterStrafe: true },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          maxAlive: 3,
+          spawnInterval: 0.1,
         },
       },
     },

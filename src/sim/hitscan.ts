@@ -100,24 +100,24 @@ function intersectTarget(
     y: target.position.y + 1.66 - crouchDrop,
     z: target.position.z,
   };
-  const headRadius = 0.165;
+  const headRadius = 0.135;
 
   const torsoBox: AABB = {
-    minX: target.position.x - 0.25,
-    maxX: target.position.x + 0.25,
-    minY: target.position.y + 0.78 - crouchDrop * 0.6,
-    maxY: target.position.y + 1.5 - crouchDrop,
-    minZ: target.position.z - 0.2,
-    maxZ: target.position.z + 0.2,
+    minX: target.position.x - 0.23,
+    maxX: target.position.x + 0.23,
+    minY: target.position.y + 0.76 - crouchDrop * 0.6,
+    maxY: target.position.y + 1.52 - crouchDrop,
+    minZ: target.position.z - 0.17,
+    maxZ: target.position.z + 0.17,
   };
 
   const legsBox: AABB = {
-    minX: target.position.x - 0.22,
-    maxX: target.position.x + 0.22,
+    minX: target.position.x - 0.2,
+    maxX: target.position.x + 0.2,
     minY: target.position.y,
-    maxY: target.position.y + 0.78 - crouchDrop * 0.6,
-    minZ: target.position.z - 0.18,
-    maxZ: target.position.z + 0.18,
+    maxY: target.position.y + 0.76 - crouchDrop * 0.6,
+    minZ: target.position.z - 0.16,
+    maxZ: target.position.z + 0.16,
   };
 
   const tHead = intersectRaySphere(origin, dir, headCenter, headRadius);

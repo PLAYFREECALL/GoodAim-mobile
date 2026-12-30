@@ -35,9 +35,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- VALORANT Mobile-style full cutout & ultrawide aspect ratio support -->
+        <meta-data android:name="android.notch_support" android:value="true" />
+        <meta-data android:name="notch.config" android:value="portrait|landscape" />
+        <meta-data android:name="android.max_aspect" android:value="2.4" />
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

@@ -256,15 +256,19 @@ export function computeTouchLookDelta(
 }
 
 export interface GyroSampleInput {
-  rotYawDegPerSec: number; // rotation around screen vertical axis (turn left/right)
-  rotPitchDegPerSec: number; // rotation around screen horizontal axis (tilt up/down)
-  dtSeconds: number;
+  /** Pre-integrated physical rotation in degrees (preferred — zero frame-rate mismatch) */
+  deltaYawDeg?: number;
+  deltaPitchDeg?: number;
+  /** Legacy rate-based input (used if deltaYawDeg/deltaPitchDeg not supplied) */
+  rotYawDegPerSec?: number;
+  rotPitchDegPerSec?: number;
+  dtSeconds?: number;
   firing: boolean;
   zoom: number;
 }
 
 /**
- * Computes camera look delta (degrees) from gyroscope angular velocity using
+ * Computes camera look delta (degrees) from gyroscope physical rotation using
  * VALORANT Mobile's authentic Gyroscope settings (Off / ADS Only / Always,
  * Separate Firing Gyro Sens, Invert X/Y, and Gyro Y-Axis %).
  */
@@ -275,24 +279,33 @@ export function computeGyroLookDelta(
   if (cfg.mode === 'off') return { yawDeg: 0, pitchDeg: 0 };
   if (cfg.mode === 'ads' && input.zoom <= 1.01) return { yawDeg: 0, pitchDeg: 0 };
 
-  const safeDt = Math.max(0.001, Math.min(0.05, input.dtSeconds));
   const activePercent =
     input.firing && !cfg.firingUsesGyroSens ? cfg.firingPercent : cfg.overallPercent;
 
-  // At 100% gyro sensitivity, 1 degree physical tilt -> ~2.0 degrees in-game look
-  const gyroGain = (activePercent / 100) * 2.0;
+  // At 35% (VALORANT Mobile default), 1° physical tilt ≈ 1.05° in-game; at 100% ≈ 3.0°
+  const gyroGain = (activePercent / 100) * 3.0;
   const scopeScale = getScopeMultiplier(cfg, input.zoom);
   const verticalRatio = Math.max(0.1, cfg.verticalRatioPercent / 100);
 
-  // Tiny sensor noise deadzone (0.35 deg/s) without adding input lag
-  const rawYaw = Math.abs(input.rotYawDegPerSec) < 0.35 ? 0 : input.rotYawDegPerSec;
-  const rawPitch = Math.abs(input.rotPitchDegPerSec) < 0.35 ? 0 : input.rotPitchDegPerSec;
+  let baseYawDeg: number;
+  let basePitchDeg: number;
+  if (input.deltaYawDeg !== undefined && input.deltaPitchDeg !== undefined) {
+    // Sub-threshold stationary sensor drift filter (0.004°/frame — imperceptible, zero stickiness)
+    baseYawDeg = Math.abs(input.deltaYawDeg) < 0.004 ? 0 : input.deltaYawDeg;
+    basePitchDeg = Math.abs(input.deltaPitchDeg) < 0.004 ? 0 : input.deltaPitchDeg;
+  } else {
+    const safeDt = Math.max(0.001, Math.min(0.05, input.dtSeconds ?? 0.016));
+    const rawYaw = Math.abs(input.rotYawDegPerSec ?? 0) < 0.2 ? 0 : (input.rotYawDegPerSec ?? 0);
+    const rawPitch = Math.abs(input.rotPitchDegPerSec ?? 0) < 0.2 ? 0 : (input.rotPitchDegPerSec ?? 0);
+    baseYawDeg = rawYaw * safeDt;
+    basePitchDeg = rawPitch * safeDt;
+  }
 
   const signX = cfg.invertX ? -1 : 1;
   const signY = cfg.invertY ? -1 : 1;
 
   return {
-    yawDeg: rawYaw * safeDt * gyroGain * scopeScale * signX,
-    pitchDeg: rawPitch * safeDt * gyroGain * scopeScale * verticalRatio * signY,
+    yawDeg: baseYawDeg * gyroGain * scopeScale * signX,
+    pitchDeg: basePitchDeg * gyroGain * scopeScale * verticalRatio * signY,
   };
 }

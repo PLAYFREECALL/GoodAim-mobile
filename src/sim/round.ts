@@ -1,5 +1,6 @@
 import {
   applyDamageToBot,
+  applyHitsToKillBot,
   createBot,
   stepBotsAndFlashes,
   type ActiveBot,
@@ -8,7 +9,7 @@ import {
 import { performHitscan, rayDirFromAngles, type HitscanResult } from './hitscan';
 import { applyHitSlow, createPlayerMotion, stepPlayerMovement, type MovementInput, type PlayerMotionState } from './movement';
 import { ShotRandom } from './rng';
-import { computeKillScore, FLASH_RULES, SCORING_RULES } from './rulesets/drills';
+import { computeKillScore, FLASH_RULES, REACTION_WINDOW_BY_RANK, SCORING_RULES } from './rulesets/drills';
 import { MOVEMENT_RULES, TICK_DT } from './rulesets/movement';
 import { computeWeaponDamage, WEAPON_SPECS } from './rulesets/weapons';
 import {
@@ -40,16 +41,25 @@ export interface RoundConfigOverride {
   targetKillGoal?: number; // 0 = unlimited, 50, 100
   botArmor?: 0 | 25 | 50;
   botMoving?: boolean;
+  playerMovable?: boolean;
   duration?: number;
   headshotsOnly?: boolean;
+  infiniteAmmo?: boolean;
+  recoilEnabled?: boolean;
+  playerInvincible?: boolean;
 }
 
 export interface RoundCallbacks {
   onShot?: (shot: ShotTelemetry, hitscan: HitscanResult, muzzleOrigin: Vec3) => void;
-  onBotKill?: (bot: ActiveBot, headshot: boolean, streak: number) => void;
+  onBotKill?: (bot: ActiveBot, headshot: boolean, streak: number, deadzoneBonus: boolean) => void;
+  onBotShot?: (from: Vec3, to: Vec3, hit: boolean) => void;
   onPlayerDamaged?: (hp: number, armor: number) => void;
   onFlashPop?: (blindDuration: number, dodged: boolean) => void;
   onFlashThrow?: (flash: ActiveFlash) => void;
+  onReactionEvent?: (kind: 'hit' | 'miss' | 'early', ms: number) => void;
+  onFootstep?: () => void;
+  onLand?: () => void;
+  onDeadzoneKill?: () => void;
   onRoundComplete?: (result: RoundResult) => void;
 }
 
@@ -68,11 +78,20 @@ export class DrillRoundEngine {
   targetKillGoal: number;
   botArmor: 0 | 25 | 50;
   botMoving: boolean;
+  readonly playerMovable: boolean;
   duration: number;
   headshotsOnly: boolean;
+  infiniteAmmo: boolean;
+  recoilEnabled: boolean;
+  playerInvincible: boolean;
+  readonly isReactionMode: boolean;
+  readonly reactionWindowSec: number;
+  readonly reactionTrialsTotal: number;
+  readonly requiredHitsToKill: number;
 
   playerHp = 100;
   playerArmor = 50;
+  damageFlashTimer = 0;
   yaw: number;
   pitch: number;
 
@@ -86,12 +105,21 @@ export class DrillRoundEngine {
   // Stats
   score = 0;
   kills = 0;
+  deadzoneKills = 0;
   headshots = 0;
   hits = 0;
   shots = 0;
   killStreak = 0;
   flashesDodged = 0;
   flashesBlinded = 0;
+  bestReactionMs = 0;
+  lastReactionMs = 0;
+  reactionMisses = 0;
+  falseStarts = 0;
+  reactionState: 'waiting' | 'active' | 'early' | 'hit' | 'miss' = 'waiting';
+  reactionBannerTimer = 0;
+  private recentMoveTimer = 0;
+  private reactionWaitTimer = 0;
   private reactionSum = 0;
   private reactionCount = 0;
   private trackingHitsTicks = 0;
@@ -139,8 +167,16 @@ export class DrillRoundEngine {
     this.targetKillGoal = override.targetKillGoal ?? doc.rules.targetKillGoal ?? 0;
     this.botArmor = override.botArmor ?? doc.rules.botArmor ?? 0;
     this.botMoving = override.botMoving ?? doc.rules.botMoving ?? false;
+    this.playerMovable = override.playerMovable ?? doc.rules.playerMovable;
     this.duration = override.duration ?? doc.rules.duration;
     this.headshotsOnly = override.headshotsOnly ?? Boolean(doc.rules.headshotsOnly);
+    this.infiniteAmmo = Boolean(override.infiniteAmmo);
+    this.recoilEnabled = override.recoilEnabled !== false;
+    this.playerInvincible = Boolean(override.playerInvincible);
+    this.isReactionMode = Boolean(doc.rules.reactionMode);
+    this.reactionWindowSec = REACTION_WINDOW_BY_RANK[this.rank] ?? 0.55;
+    this.reactionTrialsTotal = doc.rules.reactionTrials ?? 15;
+    this.requiredHitsToKill = doc.rules.requiredHitsToKill ?? 0;
 
     const [sx, sy, sz] = doc.playerSpawn.position;
     this.motion = createPlayerMotion({ x: sx, y: sy, z: sz });
@@ -150,7 +186,29 @@ export class DrillRoundEngine {
     const initialWeapon = override.weapon ?? doc.rules.weapon ?? 'vandal';
     this.weapon = createWeaponState(initialWeapon);
 
-    this.spawnInitialBots();
+    if (this.isReactionMode) {
+      this.scheduleNextReactionSpawn();
+    } else {
+      this.spawnInitialBots();
+    }
+  }
+
+  private scheduleNextReactionSpawn(): void {
+    const [dMin, dMax] = this.entry.scene.doc.rules.reactionDelayRange ?? [0.95, 2.35];
+    this.reactionWaitTimer = this.rng.range(dMin, dMax);
+    if (this.reactionBannerTimer <= 0) {
+      this.reactionState = 'waiting';
+    }
+  }
+
+  getReactionTrialsCompleted(): number {
+    return this.kills + this.reactionMisses;
+  }
+
+  setTrainingOptions(opts: { infiniteAmmo?: boolean; recoilEnabled?: boolean; playerInvincible?: boolean }): void {
+    if (opts.infiniteAmmo !== undefined) this.infiniteAmmo = opts.infiniteAmmo;
+    if (opts.recoilEnabled !== undefined) this.recoilEnabled = opts.recoilEnabled;
+    if (opts.playerInvincible !== undefined) this.playerInvincible = opts.playerInvincible;
   }
 
   getEyePosition(): Vec3 {
@@ -163,6 +221,11 @@ export class DrillRoundEngine {
 
   getZoom(): number {
     return getZoomMultiplier(this.weapon);
+  }
+
+  isDeadzoneAccurate(): boolean {
+    const spec = WEAPON_SPECS[this.weapon.weaponId];
+    return this.motion.grounded && this.motion.horizontalSpeed <= spec.runSpeed * 0.28;
   }
 
   applyLookDelta(deltaYawDeg: number, deltaPitchDeg: number): void {
@@ -221,6 +284,15 @@ export class DrillRoundEngine {
     if (this.blindTimer > 0) {
       this.blindTimer = Math.max(0, this.blindTimer - TICK_DT);
     }
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - TICK_DT);
+    }
+    if (this.reactionBannerTimer > 0) {
+      this.reactionBannerTimer = Math.max(0, this.reactionBannerTimer - TICK_DT);
+      if (this.reactionBannerTimer === 0 && this.isReactionMode && this.bots.length === 0) {
+        this.reactionState = 'waiting';
+      }
+    }
 
     const doc = this.entry.scene.doc;
     const spec = WEAPON_SPECS[this.weapon.weaponId];
@@ -241,16 +313,41 @@ export class DrillRoundEngine {
       spec.runSpeed,
       spec.adsMoveFactor,
       isAds,
-      doc.rules.playerMovable,
+      this.playerMovable,
       this.walls,
       this.arenaHalfW,
       this.arenaHalfD,
       TICK_DT,
     );
 
+    if (this.motion.footstepTriggered) {
+      this.callbacks.onFootstep?.();
+    }
+    if (this.motion.justLanded) {
+      this.callbacks.onLand?.();
+    }
+    if (this.motion.horizontalSpeed > 2.4) {
+      this.recentMoveTimer = 0.65;
+    } else if (this.recentMoveTimer > 0) {
+      this.recentMoveTimer = Math.max(0, this.recentMoveTimer - TICK_DT);
+    }
+
     // 2. Weapon firing & hitscan
-    const infiniteAmmo = this.entry.item.subMode === 'free' || this.entry.item.subMode === 'orb' || this.entry.item.subMode === 'tracking';
-    const fired = stepWeapon(this.weapon, this.motion, input.fire, this.rng, infiniteAmmo, TICK_DT);
+    const infiniteAmmo =
+      this.infiniteAmmo ||
+      this.entry.item.subMode === 'free' ||
+      this.entry.item.subMode === 'orb' ||
+      this.entry.item.subMode === 'tracking' ||
+      this.isReactionMode;
+    const fired = stepWeapon(
+      this.weapon,
+      this.motion,
+      input.fire,
+      this.rng,
+      infiniteAmmo,
+      TICK_DT,
+      this.recoilEnabled,
+    );
 
     if (fired) {
       this.shots++;
@@ -268,7 +365,14 @@ export class DrillRoundEngine {
       let killed = false;
       let hitCounted = false;
 
-      if (hitscan.hit && hitscan.targetId !== undefined && hitscan.zone !== undefined) {
+      // Reaction mode: firing before the bot appears counts as a False Start
+      if (this.isReactionMode && this.bots.every((b) => !b.alive)) {
+        this.falseStarts++;
+        this.reactionState = 'early';
+        this.reactionBannerTimer = 0.85;
+        this.reactionWaitTimer = Math.max(this.reactionWaitTimer, 0.95);
+        this.callbacks.onReactionEvent?.('early', 0);
+      } else if (hitscan.hit && hitscan.targetId !== undefined && hitscan.zone !== undefined) {
         const bot = this.bots.find((b) => b.id === hitscan.targetId);
         if (bot && bot.alive) {
           const validZone = !this.headshotsOnly || hitscan.zone === 'head';
@@ -276,7 +380,12 @@ export class DrillRoundEngine {
             hitCounted = true;
             this.hits++;
             const rawDmg = computeWeaponDamage(spec, hitscan.distance, hitscan.zone);
-            const res = applyDamageToBot(bot, rawDmg, Boolean(doc.rules.targetsInvincible));
+            const res =
+              this.requiredHitsToKill > 1
+                ? applyHitsToKillBot(bot, this.requiredHitsToKill, rawDmg, hitscan.zone)
+                : this.isReactionMode
+                  ? applyHitsToKillBot(bot, 1, rawDmg, hitscan.zone)
+                  : applyDamageToBot(bot, rawDmg, Boolean(doc.rules.targetsInvincible), hitscan.zone);
             damage = res.dealt;
             killed = res.killed;
 
@@ -285,13 +394,31 @@ export class DrillRoundEngine {
               this.killStreak = (this.killStreak % 5) + 1;
               if (hitscan.zone === 'head') this.headshots++;
               const reactionSec = Math.max(0.05, this.elapsed - bot.spawnedAt);
+              const reactionMs = Math.round(reactionSec * 1000);
               this.reactionSum += reactionSec;
               this.reactionCount++;
+              this.lastReactionMs = reactionMs;
+              this.bestReactionMs =
+                this.bestReactionMs === 0 ? reactionMs : Math.min(this.bestReactionMs, reactionMs);
               this.score += computeKillScore(hitscan.zone, reactionSec);
+
+              const deadzoneBonus =
+                this.playerMovable && this.recentMoveTimer > 0 && fired.movementErrorDeg <= 0.05;
+              if (deadzoneBonus) {
+                this.deadzoneKills++;
+                this.score += 50;
+                this.callbacks.onDeadzoneKill?.();
+              }
+
               if (doc.rules.healOnKill) {
                 this.playerHp = Math.min(100, this.playerHp + 35);
               }
-              this.callbacks.onBotKill?.(bot, hitscan.zone === 'head', this.killStreak);
+              if (this.isReactionMode) {
+                this.reactionState = 'hit';
+                this.reactionBannerTimer = 0.9;
+                this.callbacks.onReactionEvent?.('hit', reactionMs);
+              }
+              this.callbacks.onBotKill?.(bot, hitscan.zone === 'head', this.killStreak, deadzoneBonus);
               this.handleBotRespawn(bot);
             }
           }
@@ -358,26 +485,37 @@ export class DrillRoundEngine {
       this.walls,
       this.rng,
       TICK_DT,
+      this.elapsed,
+      this.isReactionMode,
     );
 
+    for (const bs of botEvents.botShots) {
+      this.callbacks.onBotShot?.(bs.from, bs.to, bs.hit);
+    }
+
     if (botEvents.playerDamaged > 0) {
-      applyHitSlow(this.motion);
-      let dmg = botEvents.playerDamaged;
-      if (this.playerArmor > 0) {
-        const absorb = Math.min(this.playerArmor, dmg * 0.66);
-        this.playerArmor = Math.max(0, this.playerArmor - absorb);
-        dmg -= absorb;
-      }
-      this.playerHp = Math.max(0, this.playerHp - dmg);
-      this.callbacks.onPlayerDamaged?.(Math.ceil(this.playerHp), Math.ceil(this.playerArmor));
-      if (this.playerHp <= 0) {
-        if (doc.rules.playerDeath === 'endRound' && this.rank !== 'off') {
-          this.finishRound(true);
-          return;
-        } else {
-          this.playerHp = 100;
-          this.playerArmor = 50;
+      this.damageFlashTimer = 0.28;
+      if (!this.playerInvincible) {
+        applyHitSlow(this.motion);
+        let dmg = botEvents.playerDamaged;
+        if (this.playerArmor > 0) {
+          const absorb = Math.min(this.playerArmor, dmg * 0.66);
+          this.playerArmor = Math.max(0, this.playerArmor - absorb);
+          dmg -= absorb;
         }
+        this.playerHp = Math.max(0, this.playerHp - dmg);
+        this.callbacks.onPlayerDamaged?.(Math.ceil(this.playerHp), Math.ceil(this.playerArmor));
+        if (this.playerHp <= 0) {
+          if (doc.rules.playerDeath === 'endRound' && this.rank !== 'off') {
+            this.finishRound(true);
+            return;
+          } else {
+            this.playerHp = 100;
+            this.playerArmor = 50;
+          }
+        }
+      } else {
+        this.callbacks.onPlayerDamaged?.(100, 50);
       }
     }
 
@@ -393,14 +531,40 @@ export class DrillRoundEngine {
       this.callbacks.onFlashPop?.(botEvents.flashPopped.blindDuration, botEvents.flashPopped.dodged);
     }
 
-    // 5. Wave / interval spawner refill
-    const maxAlive = doc.rules.maxAlive ?? Math.max(1, doc.spawners.length);
-    const aliveCount = this.bots.filter((b) => b.alive).length;
-    if (aliveCount < maxAlive) {
-      this.spawnTimer -= TICK_DT;
-      if (this.spawnTimer <= 0) {
-        this.spawnTimer = doc.rules.spawnInterval ?? 0.25;
-        this.spawnOneFromSpawners();
+    // 5. Spawner refill (Reaction mode randomized peek delay vs normal continuous wave)
+    if (this.isReactionMode) {
+      for (let i = this.bots.length - 1; i >= 0; i--) {
+        const b = this.bots[i];
+        if (b.alive && this.elapsed - b.spawnedAt >= this.reactionWindowSec) {
+          this.bots.splice(i, 1);
+          this.reactionMisses++;
+          this.reactionState = 'miss';
+          this.lastReactionMs = Math.round(this.reactionWindowSec * 1000);
+          this.reactionBannerTimer = 0.9;
+          this.callbacks.onReactionEvent?.('miss', this.lastReactionMs);
+          this.scheduleNextReactionSpawn();
+        }
+      }
+      if (this.getReactionTrialsCompleted() >= this.reactionTrialsTotal) {
+        this.finishRound(false);
+        return;
+      }
+      if (this.bots.length === 0) {
+        this.reactionWaitTimer -= TICK_DT;
+        if (this.reactionWaitTimer <= 0) {
+          this.spawnOneFromSpawners();
+          this.reactionState = 'active';
+        }
+      }
+    } else {
+      const maxAlive = doc.rules.maxAlive ?? Math.max(1, doc.spawners.length);
+      const aliveCount = this.bots.filter((b) => b.alive).length;
+      if (aliveCount < maxAlive) {
+        this.spawnTimer -= TICK_DT;
+        if (this.spawnTimer <= 0) {
+          this.spawnTimer = doc.rules.spawnInterval ?? 0.25;
+          this.spawnOneFromSpawners();
+        }
       }
     }
 
@@ -452,6 +616,10 @@ export class DrillRoundEngine {
       accuracy: +accuracy.toFixed(1),
       headshotPct: +headshotPct.toFixed(1),
       avgReactionMs,
+      bestReactionMs: this.bestReactionMs,
+      reactionMisses: this.reactionMisses,
+      falseStarts: this.falseStarts,
+      isReactionMode: this.isReactionMode,
       flashesDodged: this.flashesDodged,
       flashesBlinded: this.flashesBlinded,
       elapsedSeconds: +this.elapsed.toFixed(1),
@@ -482,6 +650,12 @@ export class DrillRoundEngine {
     // Remove dead bots to keep list clean
     const idx = this.bots.indexOf(deadBot);
     if (idx >= 0) this.bots.splice(idx, 1);
+    if (this.isReactionMode) {
+      if (this.getReactionTrialsCompleted() < this.reactionTrialsTotal) {
+        this.scheduleNextReactionSpawn();
+      }
+      return;
+    }
     const goalReached = this.targetKillGoal > 0 && this.kills >= this.targetKillGoal;
     if (!goalReached) {
       this.spawnOneFromSpawners();

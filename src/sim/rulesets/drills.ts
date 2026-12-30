@@ -167,3 +167,76 @@ export function computeKillScore(zone: 'head' | 'body' | 'legs', reactionSec: nu
       (SCORING_RULES.slowReaction - SCORING_RULES.quickReaction);
   return Math.round(base + SCORING_RULES.reactionBonus * ratio);
 }
+
+/**
+ * 5-tier Reaction Speed windows (inspired by OKIAIMX reaction trainer), mapped cleanly onto VALORANT ranks.
+ * Tier 1 Easy (750ms) -> Tier 2 Normal (550ms) -> Tier 3 Hard (400ms) -> Tier 4 Expert (300ms) -> Tier 5 Pro (230ms).
+ */
+export const REACTION_WINDOW_BY_RANK: Record<EnemyRank, number> = {
+  off: 1.2,
+  iron: 0.75,
+  bronze: 0.75,
+  silver: 0.55,
+  gold: 0.4,
+  platinum: 0.4,
+  diamond: 0.3,
+  ascendant: 0.3,
+  immortal: 0.23,
+  radiant: 0.23,
+};
+
+export type BenchmarkTier = Exclude<EnemyRank, 'off'>;
+
+export interface BenchmarkGrade {
+  tier: BenchmarkTier;
+  label: string;
+  color: string;
+  rating: number; // 0..100 normalized skill index
+}
+
+export function computeBenchmarkGrade(input: {
+  score: number;
+  accuracy: number;
+  headshotPct: number;
+  avgReactionMs: number;
+  kills: number;
+  reactionMisses?: number;
+  isReactionMode?: boolean;
+  elapsedSeconds: number;
+}): BenchmarkGrade {
+  let rating = 0;
+
+  if (input.isReactionMode) {
+    const totalTrials = Math.max(1, input.kills + (input.reactionMisses ?? 0));
+    const hitRate = input.kills / totalTrials;
+    const ms = input.avgReactionMs > 0 ? input.avgReactionMs : 999;
+    // Map 170ms -> 100 pts, 650ms -> 10 pts, weighted by trial hit rate
+    const speedPts = Math.max(0, Math.min(100, ((680 - ms) / (680 - 175)) * 100));
+    rating = Math.round(speedPts * 0.72 + hitRate * 100 * 0.28);
+  } else {
+    const mins = Math.max(0.25, input.elapsedSeconds / 60);
+    const spm = input.score / mins;
+    // Typical 60s range scores: ~8k Iron, ~20k Gold, ~35k Diamond, ~50k+ Radiant
+    const scorePts = Math.max(0, Math.min(100, (spm / 52000) * 100));
+    const accPts = Math.max(0, Math.min(100, input.accuracy * 1.15));
+    const hsPts = Math.max(0, Math.min(100, input.headshotPct));
+    rating = Math.round(scorePts * 0.52 + accPts * 0.28 + hsPts * 0.2);
+  }
+
+  let tier: BenchmarkTier = 'iron';
+  if (rating >= 92) tier = 'radiant';
+  else if (rating >= 84) tier = 'immortal';
+  else if (rating >= 75) tier = 'ascendant';
+  else if (rating >= 66) tier = 'diamond';
+  else if (rating >= 56) tier = 'platinum';
+  else if (rating >= 46) tier = 'gold';
+  else if (rating >= 34) tier = 'silver';
+  else if (rating >= 22) tier = 'bronze';
+
+  return {
+    tier,
+    label: ENEMY_RANKS[tier].label.toUpperCase(),
+    color: ENEMY_RANKS[tier].color,
+    rating,
+  };
+}

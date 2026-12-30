@@ -16,6 +16,10 @@ export interface PlayerMotionState {
   grounded: boolean;
   crouchRatio: number; // 0 = standing, 1 = crouched
   hitSlowTimer: number;
+  landingSlowTimer: number;
+  footstepAccum: number;
+  footstepTriggered: boolean;
+  justLanded: boolean;
   eyeHeight: number;
   horizontalSpeed: number;
   stance: Stance;
@@ -29,6 +33,10 @@ export function createPlayerMotion(spawn: Vec3): PlayerMotionState {
     grounded: true,
     crouchRatio: 0,
     hitSlowTimer: 0,
+    landingSlowTimer: 0,
+    footstepAccum: 0,
+    footstepTriggered: false,
+    justLanded: false,
     eyeHeight: MOVEMENT_RULES.eye.stand,
     horizontalSpeed: 0,
     stance: 'walk',
@@ -52,6 +60,9 @@ export function stepPlayerMovement(
   arenaHalfD: number,
   dt = TICK_DT,
 ): void {
+  state.footstepTriggered = false;
+  state.justLanded = false;
+
   // Smooth crouch transition (0.275s)
   const crouchRate = dt / MOVEMENT_RULES.crouch.transitionSeconds;
   if (input.crouch) {
@@ -68,13 +79,17 @@ export function stepPlayerMovement(
     state.velocity.y = 0;
     state.velocity.z = 0;
     state.horizontalSpeed = 0;
+    state.footstepAccum = 0;
     state.stance = state.crouchRatio > 0.5 ? 'crouch' : 'walk';
     return;
   }
 
-  // Hit-slow (tagging) timer advances only while grounded (openVaim tag-cap-only-v1)
+  // Hit-slow (tagging) and landing-slow timers advance only while grounded
   if (state.grounded && state.hitSlowTimer > 0) {
     state.hitSlowTimer = Math.max(0, state.hitSlowTimer - dt);
+  }
+  if (state.grounded && state.landingSlowTimer > 0) {
+    state.landingSlowTimer = Math.max(0, state.landingSlowTimer - dt);
   }
 
   // Compute wish direction in world XZ from yaw (0 = -Z forward, right = +X)
@@ -96,13 +111,13 @@ export function stepPlayerMovement(
     wishZ = 0;
   }
 
-  // Determine stance mode
+  // Determine stance mode (no analog half-walk wobble — walk uses dedicated button)
   const isCrouching = state.crouchRatio > 0.45;
   const modeKey: Stance = !state.grounded
     ? 'air'
     : isCrouching
       ? 'crouch'
-      : input.walk || wishMag < 0.55
+      : input.walk
         ? 'walk'
         : 'run';
   const mode = MOVEMENT_RULES.modes[modeKey];
@@ -112,9 +127,14 @@ export function stepPlayerMovement(
   if (state.hitSlowTimer > 0) {
     speedCap *= MOVEMENT_RULES.hitSlow.speedFactor;
   }
+  if (state.landingSlowTimer > 0) {
+    speedCap *= 0.72;
+  }
+
+  const wasGrounded = state.grounded;
 
   if (state.grounded) {
-    // Ground velocity with friction + braking + counter-strafe acceleration
+    // Authentic VALORANT ground velocity (`movement.cpp`): friction + immediate braking + direct counter-strafe accel
     const vx = state.velocity.x;
     const vz = state.velocity.z;
     const speed = Math.hypot(vx, vz);
@@ -122,7 +142,8 @@ export function stepPlayerMovement(
     if (speed > 1e-5) {
       const friction = MOVEMENT_RULES.base.friction * mode.friction;
       const minFriction = MOVEMENT_RULES.base.frictionMin * mode.frictionMin;
-      let drag = Math.max(friction * speed, minFriction);
+      const floor = moving ? 0 : minFriction;
+      let drag = Math.max(friction * speed, floor);
       if (!moving) {
         drag += MOVEMENT_RULES.base.braking * mode.braking;
       }
@@ -135,15 +156,26 @@ export function stepPlayerMovement(
 
     if (moving) {
       const accel = MOVEMENT_RULES.base.accel * mode.accel;
-      const wishDirX = wishX / Math.max(1e-5, Math.hypot(wishX, wishZ));
-      const wishDirZ = wishZ / Math.max(1e-5, Math.hypot(wishX, wishZ));
+      const normWish = Math.max(1e-5, Math.hypot(wishX, wishZ));
+      const wishDirX = wishX / normWish;
+      const wishDirZ = wishZ / normWish;
+      const postDragSpeed = Math.hypot(state.velocity.x, state.velocity.z);
+      const dot = state.velocity.x * wishDirX + state.velocity.z * wishDirZ;
       const targetSpeed = speedCap * Math.min(1, wishMag);
-      const currentAlong = state.velocity.x * wishDirX + state.velocity.z * wishDirZ;
-      const addSpeed = targetSpeed - currentAlong;
-      if (addSpeed > 0) {
-        const accelSpeed = Math.min(accel * dt, addSpeed);
-        state.velocity.x += wishDirX * accelSpeed;
-        state.velocity.z += wishDirZ * accelSpeed;
+
+      if (dot < -0.1 || postDragSpeed < speedCap) {
+        const nextVx = state.velocity.x + wishDirX * accel * dt;
+        const nextVz = state.velocity.z + wishDirZ * accel * dt;
+        const nextSpeed = Math.hypot(nextVx, nextVz);
+        // Clamp overshoot when accelerating forward from rest, never dampen opposite-dir reversal
+        if (dot >= -0.1 && nextSpeed > targetSpeed && postDragSpeed <= targetSpeed + 0.05) {
+          const clampScale = targetSpeed / Math.max(1e-5, nextSpeed);
+          state.velocity.x = nextVx * clampScale;
+          state.velocity.z = nextVz * clampScale;
+        } else {
+          state.velocity.x = nextVx;
+          state.velocity.z = nextVz;
+        }
       }
     }
 
@@ -261,6 +293,11 @@ export function stepPlayerMovement(
   }
 
   // Final horizontal speed & accuracy stance
+  if (!wasGrounded && state.grounded) {
+    state.justLanded = true;
+    state.landingSlowTimer = 0.14;
+  }
+
   state.horizontalSpeed = Math.hypot(state.velocity.x, state.velocity.z);
   const walkSpeedCap = weaponRunSpeed * MOVEMENT_RULES.modes.walk.maxSpeed;
   if (!state.grounded) {
@@ -271,5 +308,16 @@ export function stepPlayerMovement(
     state.stance = 'walk';
   } else {
     state.stance = 'run';
+  }
+
+  // Footstep cadence: crisp boot step every 2.35m while running on ground
+  if (state.grounded && state.stance === 'run' && state.horizontalSpeed > 3.6) {
+    state.footstepAccum += state.horizontalSpeed * dt;
+    if (state.footstepAccum >= 2.35) {
+      state.footstepAccum -= 2.35;
+      state.footstepTriggered = true;
+    }
+  } else {
+    state.footstepAccum = Math.max(0, state.footstepAccum - dt * 2.4);
   }
 }

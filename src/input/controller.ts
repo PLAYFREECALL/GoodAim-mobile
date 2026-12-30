@@ -42,7 +42,6 @@ export class UnifiedInputController {
   // Touch state
   private joyForward = 0;
   private joyRight = 0;
-  private joyAutoWalk = false;
   private btnFireLeft = false;
   private btnFireRight = false;
   private btnCrouch = false;
@@ -108,11 +107,11 @@ export class UnifiedInputController {
     this.mouseDown = false;
     this.joyForward = 0;
     this.joyRight = 0;
-    this.joyAutoWalk = false;
     this.btnFireLeft = false;
     this.btnFireRight = false;
     this.btnCrouch = false;
     this.btnJump = false;
+    this.btnWalkToggle = false;
     this.aimPointers.clear();
     this.pendingMouseX = 0;
     this.pendingMouseY = 0;
@@ -125,10 +124,9 @@ export class UnifiedInputController {
   }
 
   // Called by HUD virtual joystick
-  setJoystick(right: number, forward: number, autoWalk: boolean): void {
+  setJoystick(right: number, forward: number): void {
     this.joyRight = right;
     this.joyForward = forward;
-    this.joyAutoWalk = autoWalk;
   }
 
   setButtonState(
@@ -214,8 +212,7 @@ export class UnifiedInputController {
     const walk =
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
-      this.btnWalkToggle ||
-      this.joyAutoWalk;
+      this.btnWalkToggle;
     const crouch = this.keys.has('ControlLeft') || this.keys.has('KeyC') || this.btnCrouch;
     const jump = this.keys.has('Space') || this.btnJump;
 
@@ -232,15 +229,14 @@ export class UnifiedInputController {
     this.pendingTouchYaw = 0;
     this.pendingTouchPitch = 0;
 
-    // Gyro delta
+    // Gyro delta (exact integrated physical rotation from Native Android 400Hz / Sensor API / DeviceMotion)
     let gyroYaw = 0;
     let gyroPitch = 0;
     if (this.gyro.isRunning() && sens.gyro.mode !== 'off') {
-      const sample = this.gyro.consumeAccumulated();
+      const sample = this.gyro.consumeDelta();
       const gDelta = computeGyroLookDelta(sens.gyro, {
-        rotYawDegPerSec: sample.yawDegPerSec,
-        rotPitchDegPerSec: sample.pitchDegPerSec,
-        dtSeconds: sample.dtSeconds,
+        deltaYawDeg: sample.deltaYawDeg,
+        deltaPitchDeg: sample.deltaPitchDeg,
         firing,
         zoom,
       });

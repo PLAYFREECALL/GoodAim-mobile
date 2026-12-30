@@ -3,7 +3,7 @@ import type { DrillRoundEngine } from '@sim/round';
 import { PLAYABLE_WEAPONS, WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { WeaponId } from '@sim/types';
 import type { SettingsStore } from '@state/settings';
-import { t } from './i18n';
+import { ICONS } from './icons';
 
 export interface InGameHudCallbacks {
   onExit: () => void;
@@ -14,12 +14,18 @@ export interface InGameHudCallbacks {
   onScopeCycle: () => void;
   onReload: () => void;
   onRequestPointerLock: () => void;
+  onHapticTap?: () => void;
 }
 
+type PointerRole = 'joystick' | 'aim' | 'fireRight' | 'fireLeft' | 'jump' | 'crouch';
+
 /**
- * Authentic VALORANT Mobile In-Game HUD (Screenshots 1 & 6)
- * Features multi-touch claw controls, drag-to-aim Right Fire, 3 Joystick modes,
- * rotating circular minimap, live Shooting Error Graph, and quick weapon drawer.
+ * VALORANT Mobile Iconographic Multi-Touch In-Game HUD
+ * - ZERO emojis — sharp inline SVG iconography throughout
+ * - Automatically hides Joystick / Walk / Jump / Crouch on Stationary (`!playerMovable`) drills
+ * - Non-linear crisp mobile joystick (14% deadzone, 52% full run ramp) with directional ring glow
+ * - Live Counter-Strafe Deadzone accuracy pill, live FPS + ms telemetry & VALORANT-style Kill Banner
+ * - Global `window` pointer tracking by pointerId + deferred `onUtilTap` for Android WebView reliability
  */
 export class InGameHudView {
   private root: HTMLElement;
@@ -27,12 +33,23 @@ export class InGameHudView {
   private input: UnifiedInputController;
   private callbacks: InGameHudCallbacks;
 
+  private active = false;
+  private playerMovable = true;
   private weaponDrawerOpen = false;
   private primaryWeapon: WeaponId = 'vandal';
   private secondaryWeapon: WeaponId = 'classic';
+  private killBannerTimer: number | null = null;
+  private deadzoneFlashUntil = 0;
+  private lastTelemetryUpdateMs = 0;
+
+  private pointers = new Map<number, PointerRole>();
+  private pendingUtilTap: { pointerId: number; el: HTMLElement; action: () => void } | null = null;
   private joyPointerId: number | null = null;
   private joyOriginX = 0;
   private joyOriginY = 0;
+
+  private onWinPointerMoveBound: (e: PointerEvent) => void;
+  private onWinPointerUpBound: (e: PointerEvent) => void;
 
   constructor(
     root: HTMLElement,
@@ -44,20 +61,85 @@ export class InGameHudView {
     this.store = store;
     this.input = input;
     this.callbacks = callbacks;
+
+    this.onWinPointerMoveBound = this.handleWindowPointerMove.bind(this);
+    this.onWinPointerUpBound = this.handleWindowPointerUp.bind(this);
   }
 
-  show(initialWeapon: WeaponId): void {
+  show(initialWeapon: WeaponId, movable = true): void {
     const spec = WEAPON_SPECS[initialWeapon];
     if (spec.slot === 'primary') this.primaryWeapon = initialWeapon;
     else if (spec.slot === 'secondary') this.secondaryWeapon = initialWeapon;
+    this.playerMovable = movable;
     this.weaponDrawerOpen = false;
+    this.active = true;
+    this.clearPointers();
     this.root.classList.remove('hidden');
+    window.addEventListener('pointermove', this.onWinPointerMoveBound, { passive: false });
+    window.addEventListener('pointerup', this.onWinPointerUpBound, { passive: false });
+    window.addEventListener('pointercancel', this.onWinPointerUpBound, { passive: false });
     this.renderLayout();
   }
 
   hide(): void {
-    this.root.classList.add('hidden');
+    this.active = false;
     this.weaponDrawerOpen = false;
+    if (this.killBannerTimer !== null) {
+      window.clearTimeout(this.killBannerTimer);
+      this.killBannerTimer = null;
+    }
+    this.clearPointers();
+    window.removeEventListener('pointermove', this.onWinPointerMoveBound);
+    window.removeEventListener('pointerup', this.onWinPointerUpBound);
+    window.removeEventListener('pointercancel', this.onWinPointerUpBound);
+    this.root.classList.add('hidden');
+  }
+
+  triggerKillBanner(streak: number, headshot: boolean, deadzoneBonus = false): void {
+    const banner = this.root.querySelector<HTMLElement>('#hud-kill-banner');
+    if (!banner) return;
+    if (this.killBannerTimer !== null) {
+      window.clearTimeout(this.killBannerTimer);
+    }
+
+    const showDz = deadzoneBonus || performance.now() < this.deadzoneFlashUntil;
+    const pips = Array.from({ length: 5 }, (_, i) => {
+      const lit = i < Math.max(1, Math.min(5, streak));
+      return `<span class="kb-pip ${lit ? 'lit' : ''} ${headshot && lit ? 'hs' : ''}"></span>`;
+    }).join('');
+
+    banner.className = `hud-kill-banner ${headshot ? 'hs' : ''}`;
+    banner.innerHTML = `
+      <div class="kb-crest">
+        <div class="kb-diamond">${headshot ? ICONS.headshotCrown : ICONS.skull}</div>
+      </div>
+      <div class="kb-pips">${pips}</div>
+      ${showDz ? `<div class="kb-bonus">DEADZONE +50</div>` : ''}
+    `;
+    // Force animation restart for consecutive rapid kills
+    void banner.offsetWidth;
+    banner.classList.add('play');
+
+    this.killBannerTimer = window.setTimeout(() => {
+      banner.classList.add('hidden');
+      banner.classList.remove('play');
+      this.killBannerTimer = null;
+    }, 1550);
+  }
+
+  triggerDeadzoneBadge(): void {
+    this.deadzoneFlashUntil = performance.now() + 900;
+  }
+
+  private clearPointers(): void {
+    this.pointers.clear();
+    this.pendingUtilTap = null;
+    this.joyPointerId = null;
+    this.input.setJoystick(0, 0);
+    this.input.setButtonState('fireLeft', false);
+    this.input.setButtonState('fireRight', false);
+    this.input.setButtonState('jump', false);
+    this.input.setButtonState('crouch', false);
   }
 
   renderLayout(): void {
@@ -65,6 +147,7 @@ export class InGameHudView {
     const lang = settings.basic.language;
     const layout = settings.hudLayout;
     const c = layout.controls;
+    const moveCls = this.playerMovable ? '' : 'hidden';
 
     const place = (id: keyof typeof c) => {
       const p = c[id];
@@ -76,30 +159,33 @@ export class InGameHudView {
 
       <div class="hud-top-center">
         <div class="hud-stat-pill">SCORE <span id="hud-score">0</span></div>
-        <div class="hud-stat-pill">KILLS <span id="hud-kills">0</span></div>
+        <div class="hud-stat-pill"><span id="hud-kills-label">KILLS</span> <span id="hud-kills">0</span></div>
         <div class="hud-stat-pill">TIME <span id="hud-time">00:00</span></div>
+        ${
+          this.playerMovable
+            ? `<div class="hud-stat-pill hud-dz-pill accurate" id="hud-deadzone-pill"><span class="dz-dot"></span><span id="hud-deadzone-lbl">ACCURATE</span></div>`
+            : `<div class="hud-stat-pill hud-lock-pill">${ICONS.aimLock}<span>AIM LOCK</span></div>`
+        }
+        <div class="hud-stat-pill hidden" id="hud-reaction-pill">RT <span id="hud-reaction-val">WAIT</span></div>
+        <div class="hud-stat-pill hidden" id="hud-mode-pill" style="color:var(--val-cyan);">2-SHOT</div>
         <div class="hud-stat-pill hidden" id="hud-flash-pill">DODGE <span id="hud-dodge">0</span></div>
+        <div class="hud-stat-pill hidden" id="hud-grace-pill" style="color:var(--val-gold);">READY</div>
+        <div class="hud-stat-pill hud-fps-pill ${settings.basic.showFps ? '' : 'hidden'}" id="hud-fps-pill"><span id="hud-fps-top">60 FPS</span><small id="hud-frametime">16.7ms</small></div>
       </div>
 
       <div class="hud-top-right">
-        <button class="hud-util-btn" id="hud-btn-weapon">${lang === 'th' ? 'เปลี่ยนปืน' : 'Weapon'}</button>
-        <button class="hud-util-btn" id="hud-btn-restart">${t(lang, 'restart')}</button>
-        <button class="hud-util-btn" id="hud-btn-settings">${t(lang, 'settings')}</button>
-        <button class="hud-util-btn" id="hud-btn-exit">${t(lang, 'exit')}</button>
+        <div role="button" class="hud-util-btn" id="hud-btn-weapon" aria-label="Weapon">${ICONS.weaponRifle}<span>${lang === 'th' ? 'ปืน' : 'Gun'}</span></div>
+        <div role="button" class="hud-util-btn" id="hud-btn-restart" aria-label="Restart">${ICONS.restart}<span>${lang === 'th' ? 'ใหม่' : 'Rst'}</span></div>
+        <div role="button" class="hud-util-btn" id="hud-btn-settings" aria-label="Settings">${ICONS.settings}</div>
+        <div role="button" class="hud-util-btn" id="hud-btn-exit" aria-label="Exit">${ICONS.exit}</div>
       </div>
 
-      ${
-        this.weaponDrawerOpen
-          ? `
-        <div class="weapon-drawer" id="weapon-drawer">
-          ${PLAYABLE_WEAPONS.map(
-            (wid) =>
-              `<button class="btn-secondary" data-pick-weapon="${wid}" style="padding:7px 8px;text-align:left;">${WEAPON_SPECS[wid].name}</button>`,
-          ).join('')}
-        </div>
-      `
-          : ''
-      }
+      <div class="weapon-drawer hidden" id="weapon-drawer">
+        ${PLAYABLE_WEAPONS.map(
+          (wid) =>
+            `<div role="button" class="btn-secondary" data-pick-weapon="${wid}" style="padding:7px 8px;text-align:left;">${WEAPON_SPECS[wid].name}</div>`,
+        ).join('')}
+      </div>
 
       <div class="hud-floating hud-minimap" style="${place('minimap')}">
         <canvas id="hud-minimap-canvas" width="108" height="108"></canvas>
@@ -110,8 +196,8 @@ export class InGameHudView {
           ? `
         <div class="hud-floating hud-error-graph" style="${place('errorGraph')}">
           <div class="hud-error-graph-title">
-            <span>SHOOTING ERROR</span>
-            <span id="hud-fps">120 FPS</span>
+            <span>SHOT ERROR</span>
+            <span id="hud-fps">60 FPS</span>
           </div>
           <canvas id="hud-error-canvas" width="140" height="36"></canvas>
         </div>
@@ -119,69 +205,82 @@ export class InGameHudView {
           : ''
       }
 
-      <div class="hud-floating hud-joystick" id="hud-joystick" style="${place('joystick')}">
-        <div class="hud-joy-knob" id="hud-joy-knob"></div>
+      <div class="hud-floating hud-joystick-pad ${moveCls}" id="hud-joystick-pad" style="${place('joystick')}">
+        <div class="hud-joystick" id="hud-joystick">
+          <div class="hud-joy-arc" id="hud-joy-arc"></div>
+          <div class="hud-joy-deadzone-ring"></div>
+          <div class="hud-joy-knob" id="hud-joy-knob"></div>
+        </div>
       </div>
 
-      <button class="hud-floating hud-circle-btn fire-btn ${layout.leftFireMode === 'off' ? 'hidden' : ''}" id="hud-fire-left" style="${place('fireLeft')}">
-        <span>FIRE L</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn fire-btn ${layout.leftFireMode === 'off' ? 'hidden' : ''}" id="hud-fire-left" style="${place('fireLeft')}" aria-label="Fire Left">
+        ${ICONS.fireBullet}
+      </div>
 
-      <button class="hud-floating hud-circle-btn fire-btn" id="hud-fire-right" style="${place('fireRight')}">
-        <span>FIRE</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn fire-btn" id="hud-fire-right" style="${place('fireRight')}" aria-label="Fire">
+        ${ICONS.fireBullet}
+      </div>
 
-      <button class="hud-floating hud-circle-btn" id="hud-ads" style="${place('ads')}">
-        <span>ADS</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn" id="hud-ads" style="${place('ads')}" aria-label="ADS">
+        ${ICONS.adsScope}
+      </div>
 
-      <button class="hud-floating hud-circle-btn hidden" id="hud-scope-zoom" style="${place('scopeZoom')}">
+      <div role="button" class="hud-floating hud-circle-btn hidden" id="hud-scope-zoom" style="${place('scopeZoom')}" aria-label="Zoom">
         <span id="hud-zoom-label">2.5X</span>
-      </button>
+      </div>
 
-      <button class="hud-floating hud-circle-btn" id="hud-jump" style="${place('jump')}">
-        <span>JUMP</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn ${moveCls}" id="hud-jump" style="${place('jump')}" aria-label="Jump">
+        ${ICONS.jumpArrow}
+      </div>
 
-      <button class="hud-floating hud-circle-btn" id="hud-crouch" style="${place('crouch')}">
-        <span>CROUCH</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn ${moveCls}" id="hud-crouch" style="${place('crouch')}" aria-label="Crouch">
+        ${ICONS.crouchMan}
+      </div>
 
-      <button class="hud-floating hud-circle-btn" id="hud-walk" style="${place('walk')}">
-        <span>WALK</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn ${moveCls}" id="hud-walk" style="${place('walk')}" aria-label="Walk">
+        ${ICONS.walkBoot}
+      </div>
 
-      <button class="hud-floating hud-circle-btn" id="hud-reload" style="${place('reload')}">
-        <span>R</span>
-      </button>
+      <div role="button" class="hud-floating hud-circle-btn" id="hud-reload" style="${place('reload')}" aria-label="Reload">
+        ${ICONS.reloadArrows}
+      </div>
+
+      <div class="hud-kill-banner hidden" id="hud-kill-banner" aria-hidden="true"></div>
 
       <div class="hud-floating hud-weapon-bar" style="${place('weaponBar')}">
         <div class="hud-hp-box">
-          <span class="hud-armor">🛡 <span id="hud-armor">50</span></span>
-          <span>❤ <span id="hud-hp">100</span></span>
+          <span class="hud-armor inline-ico">${ICONS.shield}<span id="hud-armor">50</span></span>
+          <span class="inline-ico">${ICONS.heart}<span id="hud-hp">100</span></span>
         </div>
         <div class="hud-ammo" id="hud-ammo">25 <small>/ 75</small></div>
-        <button class="hud-slot-btn" id="slot-primary">1</button>
-        <button class="hud-slot-btn" id="slot-secondary">2</button>
-        <button class="hud-slot-btn" id="slot-melee">3</button>
+        <div role="button" class="hud-slot-btn" id="slot-primary">1</div>
+        <div role="button" class="hud-slot-btn" id="slot-secondary">2</div>
+        <div role="button" class="hud-slot-btn" id="slot-melee">3</div>
       </div>
 
       <div class="hud-pc-hint" id="hud-pc-hint">
-        ${lang === 'th' ? 'มือถือ: ลากจอเล็ง + ปุ่มยิง | PC: คลิกกลางจอเพื่อล็อกเมาส์ (WASD/Shift/Ctrl/R/Esc)' : 'Mobile: Drag to aim + claw buttons | PC: Click center for Mouse Lock (WASD/R/Esc)'}
+        ${lang === 'th' ? 'คลิกกลางจอเพื่อล็อกเมาส์ | WASD เดิน | R รีโหลด | ESC ตั้งค่า' : 'Click center for Mouse Lock | WASD Move | R Reload | ESC Settings'}
       </div>
     `;
 
     this.bindControls();
   }
 
-  updateLive(round: DrillRoundEngine, fps: number): void {
+  updateLive(round: DrillRoundEngine, fps: number, frameTimeMs?: number): void {
     const scoreEl = this.root.querySelector('#hud-score');
     if (scoreEl) scoreEl.textContent = round.score.toLocaleString();
 
+    const killsLbl = this.root.querySelector('#hud-kills-label');
     const killsEl = this.root.querySelector('#hud-kills');
-    if (killsEl) {
-      killsEl.textContent =
-        round.targetKillGoal > 0 ? `${round.kills}/${round.targetKillGoal}` : String(round.kills);
+    if (round.isReactionMode) {
+      if (killsLbl) killsLbl.textContent = 'TRIAL';
+      if (killsEl) killsEl.textContent = `${round.getReactionTrialsCompleted()}/${round.reactionTrialsTotal}`;
+    } else {
+      if (killsLbl) killsLbl.textContent = 'KILLS';
+      if (killsEl) {
+        killsEl.textContent =
+          round.targetKillGoal > 0 ? `${round.kills}/${round.targetKillGoal}` : String(round.kills);
+      }
     }
 
     const timeEl = this.root.querySelector('#hud-time');
@@ -192,6 +291,47 @@ export class InGameHudView {
       timeEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
 
+    // Live Counter-Strafe Deadzone feedback
+    const dzPill = this.root.querySelector<HTMLElement>('#hud-deadzone-pill');
+    const dzLbl = this.root.querySelector<HTMLElement>('#hud-deadzone-lbl');
+    if (dzPill && dzLbl) {
+      const accurate = round.isDeadzoneAccurate();
+      dzPill.classList.toggle('accurate', accurate);
+      dzPill.classList.toggle('moving', !accurate);
+      dzLbl.textContent = accurate ? 'DEADZONE' : 'MOVING';
+    }
+
+    const reactPill = this.root.querySelector<HTMLElement>('#hud-reaction-pill');
+    const reactVal = this.root.querySelector<HTMLElement>('#hud-reaction-val');
+    if (reactPill && reactVal) {
+      reactPill.classList.toggle('hidden', !round.isReactionMode);
+      if (round.isReactionMode) {
+        if (round.reactionState === 'hit') {
+          reactVal.textContent = `${round.lastReactionMs}ms`;
+          reactVal.style.color = '#18e2b5';
+        } else if (round.reactionState === 'early') {
+          reactVal.textContent = 'EARLY';
+          reactVal.style.color = '#f97316';
+        } else if (round.reactionState === 'miss') {
+          reactVal.textContent = `>${round.lastReactionMs}ms`;
+          reactVal.style.color = '#ff4655';
+        } else if (round.reactionState === 'active') {
+          reactVal.textContent = 'FIRE';
+          reactVal.style.color = '#facc15';
+        } else {
+          reactVal.textContent = `HOLD ${Math.round(round.reactionWindowSec * 1000)}ms`;
+          reactVal.style.color = '#94a3b8';
+        }
+      }
+    }
+
+    const modePill = this.root.querySelector<HTMLElement>('#hud-mode-pill');
+    if (modePill) {
+      const showDouble = round.requiredHitsToKill > 1;
+      modePill.classList.toggle('hidden', !showDouble);
+      if (showDouble) modePill.textContent = `${round.requiredHitsToKill}-SHOT`;
+    }
+
     const flashPill = this.root.querySelector('#hud-flash-pill');
     if (flashPill) {
       flashPill.classList.toggle('hidden', !round.entry.scene.doc.rules.antiFlash);
@@ -199,23 +339,33 @@ export class InGameHudView {
       if (dodgeEl) dodgeEl.textContent = String(round.flashesDodged);
     }
 
+    const gracePill = this.root.querySelector('#hud-grace-pill');
+    if (gracePill) {
+      gracePill.classList.toggle('hidden', round.isReactionMode || round.rank === 'off' || round.elapsed >= 1.5);
+    }
+
     const hpEl = this.root.querySelector('#hud-hp');
-    if (hpEl) hpEl.textContent = String(Math.ceil(round.playerHp));
+    if (hpEl) hpEl.textContent = round.playerInvincible ? '∞' : String(Math.ceil(round.playerHp));
     const armorEl = this.root.querySelector('#hud-armor');
-    if (armorEl) armorEl.textContent = String(Math.ceil(round.playerArmor));
+    if (armorEl) armorEl.textContent = round.playerInvincible ? '∞' : String(Math.ceil(round.playerArmor));
 
     const spec = WEAPON_SPECS[round.weapon.weaponId];
     const ammoEl = this.root.querySelector('#hud-ammo');
     if (ammoEl) {
-      ammoEl.innerHTML = round.weapon.reloading
-        ? `<span style="color:var(--val-gold);font-size:13px;">RELOAD</span>`
-        : spec.slot === 'melee'
-          ? `<span style="font-size:13px;">KNIFE</span>`
-          : `${round.weapon.ammo} <small>/ ${spec.reserve}</small>`;
+      if (round.weapon.reloading) {
+        ammoEl.innerHTML = `<span style="color:var(--val-gold);font-size:13px;">RELOAD</span>`;
+      } else if (spec.slot === 'melee') {
+        ammoEl.innerHTML = `<span style="font-size:13px;">KNIFE</span>`;
+      } else if (round.infiniteAmmo) {
+        ammoEl.innerHTML = `${round.weapon.ammo} <small style="color:var(--val-cyan);">∞</small>`;
+      } else {
+        ammoEl.innerHTML = `${round.weapon.ammo} <small>/ ${spec.reserve}</small>`;
+      }
     }
 
     // Left fire visibility for `adsOnly` mode
-    const layout = this.store.get().hudLayout;
+    const settings = this.store.get();
+    const layout = settings.hudLayout;
     const fireLeft = this.root.querySelector<HTMLElement>('#hud-fire-left');
     if (fireLeft && layout.leftFireMode === 'adsOnly') {
       fireLeft.classList.toggle('hidden', round.getZoom() <= 1.01);
@@ -230,15 +380,30 @@ export class InGameHudView {
       if (zl) zl.textContent = `${round.getZoom() >= 4.5 ? '5.0X' : '2.5X'}`;
     }
 
-    // Slot active states
+    // Slot & toggle active states
     this.root.querySelector('#slot-primary')?.classList.toggle('active', spec.slot === 'primary');
     this.root.querySelector('#slot-secondary')?.classList.toggle('active', spec.slot === 'secondary');
     this.root.querySelector('#slot-melee')?.classList.toggle('active', spec.slot === 'melee');
     this.root.querySelector('#hud-walk')?.classList.toggle('active', this.input.isWalkToggled());
     this.root.querySelector('#hud-ads')?.classList.toggle('active', round.getZoom() > 1.01);
 
-    const fpsEl = this.root.querySelector('#hud-fps');
-    if (fpsEl) fpsEl.textContent = `${Math.round(fps)} FPS`;
+    // Live FPS + Frame-Time (ms) telemetry updated at ~5.5Hz for clean readability
+    const fpsPill = this.root.querySelector<HTMLElement>('#hud-fps-pill');
+    if (fpsPill) {
+      fpsPill.classList.toggle('hidden', !settings.basic.showFps);
+    }
+    const nowMs = performance.now();
+    if (nowMs - this.lastTelemetryUpdateMs >= 180) {
+      this.lastTelemetryUpdateMs = nowMs;
+      const roundedFps = Math.max(1, Math.round(fps));
+      const ms = frameTimeMs ?? 1000 / Math.max(1, fps);
+      const fpsEl = this.root.querySelector('#hud-fps');
+      if (fpsEl) fpsEl.textContent = `${roundedFps} FPS`;
+      const fpsTopEl = this.root.querySelector('#hud-fps-top');
+      if (fpsTopEl) fpsTopEl.textContent = `${roundedFps} FPS`;
+      const ftEl = this.root.querySelector('#hud-frametime');
+      if (ftEl) ftEl.textContent = `${ms.toFixed(1)}ms`;
+    }
 
     const pcHint = this.root.querySelector('#hud-pc-hint');
     if (pcHint) pcHint.classList.toggle('hidden', this.input.isPointerLocked());
@@ -263,14 +428,11 @@ export class InGameHudView {
     ctx.clearRect(0, 0, w, h);
     ctx.save();
     ctx.translate(cx, cy);
-    if (rotate) {
-      ctx.rotate(round.yaw);
-    }
+    if (rotate) ctx.rotate(round.yaw);
 
     const px = round.motion.position.x;
     const pz = round.motion.position.z;
 
-    // Arena walls
     ctx.fillStyle = 'rgba(236, 232, 225, 0.25)';
     for (const box of round.walls) {
       const bx = (box.minX - px) * scale;
@@ -280,7 +442,6 @@ export class InGameHudView {
       ctx.fillRect(bx, bz, bw, bd);
     }
 
-    // Bots
     ctx.fillStyle = '#ff4655';
     for (const bot of round.bots) {
       if (!bot.alive) continue;
@@ -291,7 +452,6 @@ export class InGameHudView {
       ctx.fill();
     }
 
-    // Player FOV cone
     ctx.save();
     if (!rotate) ctx.rotate(-round.yaw);
     ctx.fillStyle = 'rgba(24, 226, 181, 0.2)';
@@ -302,7 +462,6 @@ export class InGameHudView {
     ctx.fill();
     ctx.restore();
 
-    // Player dot
     ctx.fillStyle = '#18e2b5';
     ctx.beginPath();
     ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
@@ -322,7 +481,6 @@ export class InGameHudView {
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Baseline
     ctx.fillStyle = 'rgba(255,255,255,0.08)';
     ctx.fillRect(0, h - 1, w, 1);
 
@@ -347,7 +505,6 @@ export class InGameHudView {
       const fireH = Math.min(h, (shot.firingErrorDeg / 5.5) * h);
       const moveH = Math.min(h - fireH, (shot.movementErrorDeg / 5.5) * h);
 
-      // Firing error (orange) at bottom, movement error (blue) stacked on top — VALORANT convention
       ctx.fillStyle = '#f97316';
       ctx.fillRect(x, h - fireH, barW, fireH);
       if (moveH > 0.5) {
@@ -357,34 +514,141 @@ export class InGameHudView {
     });
   }
 
+  private handleWindowPointerMove(e: PointerEvent): void {
+    if (!this.active) return;
+    const role = this.pointers.get(e.pointerId);
+    if (!role) return;
+    e.preventDefault();
+
+    if (role === 'joystick') {
+      this.moveJoystick(e.clientX, e.clientY);
+    } else if (role === 'aim' || role === 'fireRight') {
+      this.input.moveAimPointer(e.pointerId, e.clientX, e.clientY);
+    }
+  }
+
+  private handleWindowPointerUp(e: PointerEvent): void {
+    if (!this.active) return;
+
+    if (this.pendingUtilTap && this.pendingUtilTap.pointerId === e.pointerId) {
+      const pending = this.pendingUtilTap;
+      this.pendingUtilTap = null;
+      if (e.type === 'pointerup') {
+        const rect = pending.el.getBoundingClientRect();
+        const pad = 12;
+        const inside =
+          e.clientX >= rect.left - pad &&
+          e.clientX <= rect.right + pad &&
+          e.clientY >= rect.top - pad &&
+          e.clientY <= rect.bottom + pad;
+        if (inside) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.callbacks.onHapticTap?.();
+          window.setTimeout(pending.action, 0);
+        }
+      }
+      return;
+    }
+
+    const role = this.pointers.get(e.pointerId);
+    if (!role) return;
+    this.pointers.delete(e.pointerId);
+
+    if (role === 'joystick') {
+      if (this.joyPointerId === e.pointerId) this.endJoystick();
+    } else if (role === 'aim') {
+      this.input.endAimPointer(e.pointerId);
+    } else if (role === 'fireRight') {
+      this.input.endAimPointer(e.pointerId);
+      if (!this.hasPointerWithRole('fireRight')) {
+        this.input.setButtonState('fireRight', false);
+      }
+    } else if (role === 'fireLeft') {
+      if (!this.hasPointerWithRole('fireLeft')) {
+        this.input.setButtonState('fireLeft', false);
+      }
+    } else if (role === 'jump') {
+      if (!this.hasPointerWithRole('jump')) {
+        this.input.setButtonState('jump', false);
+      }
+    } else if (role === 'crouch') {
+      if (!this.hasPointerWithRole('crouch')) {
+        this.input.setButtonState('crouch', false);
+      }
+    }
+  }
+
+  private hasPointerWithRole(role: PointerRole): boolean {
+    for (const r of this.pointers.values()) {
+      if (r === role) return true;
+    }
+    return false;
+  }
+
   private bindControls(): void {
     const layout = this.store.get().hudLayout;
 
-    // Top-right utilities
-    this.root.querySelector('#hud-btn-exit')?.addEventListener('click', () => this.callbacks.onExit());
-    this.root.querySelector('#hud-btn-restart')?.addEventListener('click', () => this.callbacks.onRestart());
-    this.root.querySelector('#hud-btn-settings')?.addEventListener('click', () => this.callbacks.onOpenSettings());
-    this.root.querySelector('#hud-btn-weapon')?.addEventListener('click', () => {
+    // Immediate tap for in-game actions (never cancel active joystick!)
+    const onTap = (sel: string, fn: () => void) => {
+      const el = this.root.querySelector<HTMLElement>(sel);
+      if (!el) return;
+      el.onpointerdown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onHapticTap?.();
+        fn();
+      };
+    };
+
+    // Deferred tap (fires after pointerup) for buttons that open/switch overlays
+    const onUtilTap = (sel: string, fn: () => void) => {
+      const el = this.root.querySelector<HTMLElement>(sel);
+      if (!el) return;
+      el.onpointerdown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.pendingUtilTap = { pointerId: e.pointerId, el, action: fn };
+      };
+      el.ontouchend = (e) => {
+        e.preventDefault();
+      };
+      el.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+    };
+
+    onUtilTap('#hud-btn-exit', () => this.callbacks.onExit());
+    onUtilTap('#hud-btn-restart', () => this.callbacks.onRestart());
+    onUtilTap('#hud-btn-settings', () => this.callbacks.onOpenSettings());
+    onTap('#hud-btn-weapon', () => {
       this.weaponDrawerOpen = !this.weaponDrawerOpen;
-      this.renderLayout();
+      this.root.querySelector('#weapon-drawer')?.classList.toggle('hidden', !this.weaponDrawerOpen);
     });
-    this.root.querySelectorAll<HTMLButtonElement>('[data-pick-weapon]').forEach((b) => {
-      b.onclick = () => {
+
+    this.root.querySelectorAll<HTMLElement>('[data-pick-weapon]').forEach((b) => {
+      b.onpointerdown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onHapticTap?.();
         const wid = b.dataset.pickWeapon as WeaponId;
         if (WEAPON_SPECS[wid].slot === 'primary') this.primaryWeapon = wid;
         else if (WEAPON_SPECS[wid].slot === 'secondary') this.secondaryWeapon = wid;
         this.weaponDrawerOpen = false;
+        this.root.querySelector('#weapon-drawer')?.classList.add('hidden');
         this.callbacks.onWeaponChange(wid);
-        this.renderLayout();
       };
     });
 
-    // Weapon slots
-    this.root.querySelector('#slot-primary')?.addEventListener('click', () => this.callbacks.onWeaponChange(this.primaryWeapon));
-    this.root.querySelector('#slot-secondary')?.addEventListener('click', () => this.callbacks.onWeaponChange(this.secondaryWeapon));
-    this.root.querySelector('#slot-melee')?.addEventListener('click', () => this.callbacks.onWeaponChange('melee'));
+    onTap('#slot-primary', () => this.callbacks.onWeaponChange(this.primaryWeapon));
+    onTap('#slot-secondary', () => this.callbacks.onWeaponChange(this.secondaryWeapon));
+    onTap('#slot-melee', () => this.callbacks.onWeaponChange('melee'));
+    onTap('#hud-walk', () => this.input.setButtonState('walkToggle', true));
+    onTap('#hud-ads', () => this.callbacks.onAdsToggle());
+    onTap('#hud-scope-zoom', () => this.callbacks.onScopeCycle());
+    onTap('#hud-reload', () => this.callbacks.onReload());
 
-    // Full-screen touch aim layer (also handles Left-Half joystick mode & Desktop pointer lock)
     const aimLayer = this.root.querySelector<HTMLElement>('#aim-touch-layer');
     if (aimLayer) {
       aimLayer.onpointerdown = (e) => {
@@ -392,144 +656,96 @@ export class InGameHudView {
           this.callbacks.onRequestPointerLock();
           return;
         }
-        // Top-Left Fire Zone if enabled
-        if (layout.topLeftFireZone && e.clientX < window.innerWidth * 0.28 && e.clientY < window.innerHeight * 0.35) {
+        e.preventDefault();
+        if (
+          layout.topLeftFireZone &&
+          e.clientX < window.innerWidth * 0.28 &&
+          e.clientY < window.innerHeight * 0.35
+        ) {
+          this.pointers.set(e.pointerId, 'fireLeft');
           this.input.setButtonState('fireLeft', true);
-          aimLayer.setPointerCapture(e.pointerId);
-          aimLayer.dataset.tlFirePtr = String(e.pointerId);
           return;
         }
-        // Left-Half or Follow joystick mode when touching left half
         if (
+          this.playerMovable &&
           layout.joystickMode !== 'fixed' &&
           this.joyPointerId === null &&
-          e.clientX < window.innerWidth * 0.45
+          e.clientX < window.innerWidth * 0.44
         ) {
+          this.pointers.set(e.pointerId, 'joystick');
           this.startJoystick(e.pointerId, e.clientX, e.clientY, true);
-          aimLayer.setPointerCapture(e.pointerId);
           return;
         }
+        this.pointers.set(e.pointerId, 'aim');
         this.input.beginAimPointer(e.pointerId, e.clientX, e.clientY, 'aim');
-        aimLayer.setPointerCapture(e.pointerId);
       };
-
-      aimLayer.onpointermove = (e) => {
-        if (e.pointerType === 'mouse') return;
-        if (this.joyPointerId === e.pointerId) {
-          this.moveJoystick(e.clientX, e.clientY);
-          return;
-        }
-        this.input.moveAimPointer(e.pointerId, e.clientX, e.clientY);
-      };
-
-      const endAim = (e: PointerEvent) => {
-        if (aimLayer.dataset.tlFirePtr === String(e.pointerId)) {
-          delete aimLayer.dataset.tlFirePtr;
-          this.input.setButtonState('fireLeft', false);
-        }
-        if (this.joyPointerId === e.pointerId) {
-          this.endJoystick();
-        }
-        this.input.endAimPointer(e.pointerId);
-      };
-      aimLayer.onpointerup = endAim;
-      aimLayer.onpointercancel = endAim;
     }
 
-    // Dedicated Virtual Joystick element
-    const joyEl = this.root.querySelector<HTMLElement>('#hud-joystick');
-    if (joyEl) {
-      joyEl.onpointerdown = (e) => {
-        e.stopPropagation();
+    const joyPad = this.root.querySelector<HTMLElement>('#hud-joystick-pad');
+    if (joyPad && this.playerMovable) {
+      joyPad.onpointerdown = (e) => {
         e.preventDefault();
-        const rect = joyEl.getBoundingClientRect();
-        this.startJoystick(e.pointerId, rect.left + rect.width * 0.5, rect.top + rect.height * 0.5, false);
+        e.stopPropagation();
+        if (this.joyPointerId !== null) return;
+        const rect = joyPad.getBoundingClientRect();
+        this.pointers.set(e.pointerId, 'joystick');
+        this.startJoystick(
+          e.pointerId,
+          rect.left + rect.width * 0.5,
+          rect.top + rect.height * 0.5,
+          false,
+        );
         this.moveJoystick(e.clientX, e.clientY);
-        joyEl.setPointerCapture(e.pointerId);
       };
-      joyEl.onpointermove = (e) => {
-        if (this.joyPointerId !== e.pointerId) return;
-        this.moveJoystick(e.clientX, e.clientY);
-      };
-      const endJoy = (e: PointerEvent) => {
-        if (this.joyPointerId === e.pointerId) this.endJoystick();
-      };
-      joyEl.onpointerup = endJoy;
-      joyEl.onpointercancel = endJoy;
     }
 
-    // Right Fire Button — supports Drag-to-Aim while holding!
     const fireRight = this.root.querySelector<HTMLElement>('#hud-fire-right');
     if (fireRight) {
       fireRight.onpointerdown = (e) => {
-        e.stopPropagation();
         e.preventDefault();
+        e.stopPropagation();
+        this.pointers.set(e.pointerId, 'fireRight');
         this.input.setButtonState('fireRight', true);
         this.input.beginAimPointer(e.pointerId, e.clientX, e.clientY, 'fireAim');
-        fireRight.setPointerCapture(e.pointerId);
       };
-      fireRight.onpointermove = (e) => {
-        this.input.moveAimPointer(e.pointerId, e.clientX, e.clientY);
-      };
-      const endFR = (e: PointerEvent) => {
-        this.input.setButtonState('fireRight', false);
-        this.input.endAimPointer(e.pointerId);
-      };
-      fireRight.onpointerup = endFR;
-      fireRight.onpointercancel = endFR;
     }
 
-    // Left Fire Button (steady non-drag fire for claw index finger)
-    const bindHoldBtn = (sel: string, btn: 'fireLeft' | 'jump' | 'crouch') => {
+    const bindHold = (sel: string, role: 'fireLeft' | 'jump' | 'crouch') => {
       const el = this.root.querySelector<HTMLElement>(sel);
       if (!el) return;
       el.onpointerdown = (e) => {
-        e.stopPropagation();
         e.preventDefault();
-        this.input.setButtonState(btn, true);
-        el.setPointerCapture(e.pointerId);
+        e.stopPropagation();
+        if (role !== 'fireLeft') this.callbacks.onHapticTap?.();
+        this.pointers.set(e.pointerId, role);
+        this.input.setButtonState(role, true);
       };
-      const end = () => this.input.setButtonState(btn, false);
-      el.onpointerup = end;
-      el.onpointercancel = end;
     };
-    bindHoldBtn('#hud-fire-left', 'fireLeft');
-    bindHoldBtn('#hud-jump', 'jump');
-    bindHoldBtn('#hud-crouch', 'crouch');
-
-    this.root.querySelector('#hud-walk')?.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      this.input.setButtonState('walkToggle', true);
-    });
-    this.root.querySelector('#hud-ads')?.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      this.callbacks.onAdsToggle();
-    });
-    this.root.querySelector('#hud-scope-zoom')?.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      this.callbacks.onScopeCycle();
-    });
-    this.root.querySelector('#hud-reload')?.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      this.callbacks.onReload();
-    });
+    bindHold('#hud-fire-left', 'fireLeft');
+    if (this.playerMovable) {
+      bindHold('#hud-jump', 'jump');
+      bindHold('#hud-crouch', 'crouch');
+    }
   }
 
   private startJoystick(pointerId: number, originX: number, originY: number, reposition: boolean): void {
     this.joyPointerId = pointerId;
     this.joyOriginX = originX;
     this.joyOriginY = originY;
+    const joy = this.root.querySelector<HTMLElement>('#hud-joystick');
+    joy?.classList.add('active');
     if (reposition) {
-      const joyEl = this.root.querySelector<HTMLElement>('#hud-joystick');
-      if (joyEl) {
-        joyEl.style.left = `${originX}px`;
-        joyEl.style.top = `${originY}px`;
+      const pad = this.root.querySelector<HTMLElement>('#hud-joystick-pad');
+      if (pad) {
+        const rootRect = this.root.getBoundingClientRect();
+        pad.style.left = `${originX - rootRect.left}px`;
+        pad.style.top = `${originY - rootRect.top}px`;
       }
     }
   }
 
   private moveJoystick(clientX: number, clientY: number): void {
-    const maxR = 46;
+    const maxR = 48;
     const dx = clientX - this.joyOriginX;
     const dy = clientY - this.joyOriginY;
     const dist = Math.hypot(dx, dy);
@@ -544,24 +760,41 @@ export class InGameHudView {
     }
 
     const norm = clamped / maxR;
-    const right = (kx / maxR);
-    const forward = -(ky / maxR);
-    // Inner 52% ring auto-walks (like VALORANT Mobile joystick walk zone)
-    const autoWalk = norm > 0.12 && norm < 0.52;
-    this.input.setJoystick(right, forward, autoWalk);
+    const arc = this.root.querySelector<HTMLElement>('#hud-joy-arc');
+    if (arc) {
+      const deg = (angle * 180) / Math.PI + 90;
+      arc.style.transform = `rotate(${deg}deg)`;
+      arc.style.opacity = norm >= 0.14 ? '1' : '0';
+      arc.classList.toggle('full-run', norm >= 0.52);
+    }
+
+    // Rock-solid 14% resting deadzone
+    if (norm < 0.14) {
+      this.input.setJoystick(0, 0);
+      return;
+    }
+
+    // Non-linear snappy ramp to 100% run speed past 52% deflection (zero mushy drift!)
+    const mag = Math.min(1, 0.35 + ((norm - 0.14) / 0.38) * 0.65);
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    this.input.setJoystick(dirX * mag, -dirY * mag);
   }
 
   private endJoystick(): void {
     this.joyPointerId = null;
-    this.input.setJoystick(0, 0, false);
+    this.input.setJoystick(0, 0);
+    const joy = this.root.querySelector<HTMLElement>('#hud-joystick');
+    joy?.classList.remove('active');
+    const arc = this.root.querySelector<HTMLElement>('#hud-joy-arc');
+    if (arc) arc.style.opacity = '0';
     const knob = this.root.querySelector<HTMLElement>('#hud-joy-knob');
     if (knob) knob.style.transform = 'translate(-50%, -50%)';
-    // Snap joystick back to layout slot if it moved in follow/leftHalf mode
     const c = this.store.get().hudLayout.controls.joystick;
-    const joyEl = this.root.querySelector<HTMLElement>('#hud-joystick');
-    if (joyEl) {
-      joyEl.style.left = `${c.x * 100}%`;
-      joyEl.style.top = `${c.y * 100}%`;
+    const pad = this.root.querySelector<HTMLElement>('#hud-joystick-pad');
+    if (pad) {
+      pad.style.left = `${c.x * 100}%`;
+      pad.style.top = `${c.y * 100}%`;
     }
   }
 }

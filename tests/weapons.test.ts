@@ -48,4 +48,42 @@ describe('openVaim weapon ballistics, recoil & scope', () => {
     expect(shot).not.toBeNull();
     expect(getZoomMultiplier(wep)).toBe(1.0); // unscopeAfterShot
   });
+
+  it('keeps magazine full with Infinite Ammo and produces zero recoil when recoilEnabled is false', () => {
+    const wep = createWeaponState('vandal');
+    wep.equipTimer = 0;
+    const motion = createPlayerMotion({ x: 0, y: 0, z: 0 });
+    const rng = new ShotRandom(99);
+
+    let firedCount = 0;
+    for (let i = 0; i < 400; i++) {
+      const s = stepWeapon(wep, motion, true, rng, true, undefined, false);
+      if (s) {
+        firedCount++;
+        expect(s.firingErrorDeg).toBe(0);
+        expect(s.yawOffsetDeg).toBe(0);
+        expect(s.pitchOffsetDeg).toBe(0);
+      }
+    }
+    expect(firedCount).toBeGreaterThan(26); // More than 1 full Vandal magazine without reloading!
+    expect(wep.ammo).toBe(25);
+    expect(wep.reloading).toBe(false);
+    expect(wep.recoilPitchDeg).toBe(0);
+  });
+
+  it('snaps movementErrorDeg immediately to 0 inside the deadzone accuracy window', () => {
+    const wep = createWeaponState('vandal');
+    wep.equipTimer = 0;
+    const motion = createPlayerMotion({ x: 0, y: 0, z: 0 });
+    motion.horizontalSpeed = 5.4;
+    const rng = new ShotRandom(123);
+
+    stepWeapon(wep, motion, false, rng, false, undefined, true);
+    expect(wep.movementErrorDeg).toBeGreaterThan(0);
+
+    // Stop into deadzone -> error drops to 0 on the very next tick (no lag!)
+    motion.horizontalSpeed = 1.0;
+    stepWeapon(wep, motion, false, rng, false, undefined, true);
+    expect(wep.movementErrorDeg).toBe(0);
+  });
 });

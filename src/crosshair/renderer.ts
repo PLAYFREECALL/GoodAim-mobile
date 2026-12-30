@@ -260,25 +260,46 @@ export function renderCrosshair(
     }
   }
 
-  // Brief hitmarker flash
+  // Crisp outlined hitmarker flash with pop animation
   if (state.hitMarkerTimer && state.hitMarkerTimer > 0) {
-    const alpha = Math.min(1, state.hitMarkerTimer / 0.14);
+    const tNorm = Math.min(1, state.hitMarkerTimer / 0.16);
+    const alpha = Math.min(1, tNorm * 1.3);
+    const pop = (1 - tNorm) * 4;
+    const isHs = Boolean(state.hitMarkerHeadshot);
+    const inner = (isHs ? 6 : 5) + pop * 0.4;
+    const outer = (isHs ? 15 : 10.5) + pop;
+    const drawX = (stroke: string, width: number) => {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'square';
+      ctx.beginPath();
+      ctx.moveTo(cx - outer, cy - outer);
+      ctx.lineTo(cx - inner, cy - inner);
+      ctx.moveTo(cx + outer, cy - outer);
+      ctx.lineTo(cx + inner, cy - inner);
+      ctx.moveTo(cx - outer, cy + outer);
+      ctx.lineTo(cx - inner, cy + inner);
+      ctx.moveTo(cx + outer, cy + outer);
+      ctx.lineTo(cx + inner, cy + inner);
+      ctx.stroke();
+    };
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = state.hitMarkerHeadshot ? '#ff4655' : '#ffffff';
-    ctx.lineWidth = state.hitMarkerHeadshot ? 2.4 : 1.8;
-    const inner = 5;
-    const outer = state.hitMarkerHeadshot ? 12 : 9;
-    ctx.beginPath();
-    ctx.moveTo(cx - outer, cy - outer);
-    ctx.lineTo(cx - inner, cy - inner);
-    ctx.moveTo(cx + outer, cy - outer);
-    ctx.lineTo(cx + inner, cy - inner);
-    ctx.moveTo(cx - outer, cy + outer);
-    ctx.lineTo(cx - inner, cy + inner);
-    ctx.moveTo(cx + outer, cy + outer);
-    ctx.lineTo(cx + inner, cy + inner);
-    ctx.stroke();
+    drawX('rgba(0,0,0,0.85)', isHs ? 4.4 : 3.4);
+    drawX(isHs ? '#ff4655' : '#f8fafc', isHs ? 2.4 : 1.7);
+    if (isHs) {
+      // Inner secondary tick for unmistakable headshot feedback
+      const hIn = 3.5;
+      const hOut = 6.5;
+      ctx.strokeStyle = '#ffe09c';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - hOut, cy);
+      ctx.lineTo(cx - hIn, cy);
+      ctx.moveTo(cx + hIn, cy);
+      ctx.lineTo(cx + hOut, cy);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 

@@ -26,9 +26,9 @@ const CONTROL_BASE_DIM: Record<HudControlId, { w: number; h: number; rect?: bool
 };
 
 /**
- * Interactive Custom HUD Layout Editor (matching VALORANT Mobile Screenshot 7)
- * Drag-and-drop every control with snap crosshairs, size/opacity sliders,
- * 1px D-pad nudge arrows, preset switching, and layout code export/import.
+ * Butter-Smooth Custom HUD Layout Editor (zero DOM rebuild during select/drag!).
+ * Touching ANY control selects AND immediately drags it on the very first touch,
+ * tracked via window pointer listeners with magnetic center/grid snap & movable inspector bar.
  */
 export class HudEditorView {
   private root: HTMLElement;
@@ -38,6 +38,16 @@ export class HudEditorView {
 
   private draft!: HudLayoutConfig;
   private selectedId: HudControlId = 'fireRight';
+  private inspectorAtBottom = false;
+
+  // Live drag state (never triggers innerHTML rebuild!)
+  private draggingId: HudControlId | null = null;
+  private dragPointerId: number | null = null;
+  private dragOffsetX = 0;
+  private dragOffsetY = 0;
+
+  private onWinMoveBound: (e: PointerEvent) => void;
+  private onWinUpBound: (e: PointerEvent) => void;
 
   constructor(
     root: HTMLElement,
@@ -49,31 +59,43 @@ export class HudEditorView {
     this.store = store;
     this.onClose = onClose;
     this.onToast = onToast;
+
+    this.onWinMoveBound = this.handleWinMove.bind(this);
+    this.onWinUpBound = this.handleWinUp.bind(this);
   }
 
   open(): void {
     this.draft = JSON.parse(JSON.stringify(this.store.get().hudLayout)) as HudLayoutConfig;
+    this.draggingId = null;
+    this.dragPointerId = null;
     this.root.classList.remove('hidden');
-    this.render();
+    window.addEventListener('pointermove', this.onWinMoveBound, { passive: false });
+    window.addEventListener('pointerup', this.onWinUpBound, { passive: false });
+    window.addEventListener('pointercancel', this.onWinUpBound, { passive: false });
+    this.buildDom();
   }
 
   close(): void {
+    this.draggingId = null;
+    this.dragPointerId = null;
+    window.removeEventListener('pointermove', this.onWinMoveBound);
+    window.removeEventListener('pointerup', this.onWinUpBound);
+    window.removeEventListener('pointercancel', this.onWinUpBound);
     this.root.classList.add('hidden');
     this.onClose();
   }
 
-  private render(): void {
+  private buildDom(): void {
     const lang = this.store.get().basic.language;
-    const ctrl = this.draft.controls[this.selectedId];
 
     this.root.innerHTML = `
       <div class="hud-editor-grid"></div>
-      <div class="hud-snap-x" style="top:${ctrl.y * 100}%"></div>
-      <div class="hud-snap-y" style="left:${ctrl.x * 100}%"></div>
+      <div class="hud-snap-x" id="hud-snap-x"></div>
+      <div class="hud-snap-y" id="hud-snap-y"></div>
 
-      <div class="hud-inspector">
+      <div class="hud-inspector ${this.inspectorAtBottom ? 'at-bottom' : ''}" id="hud-inspector">
         <div class="hud-inspector-row">
-          <select class="val-select" id="hud-preset-sel" style="max-width:190px;">
+          <select class="val-select" id="hud-preset-sel" style="max-width:175px;">
             ${(Object.keys(HUD_LAYOUT_PRESETS) as HudLayoutPresetId[])
               .map(
                 (pid) =>
@@ -81,15 +103,16 @@ export class HudEditorView {
               )
               .join('')}
           </select>
-          <div style="display:flex;gap:5px;">
+          <div style="display:flex;gap:4px;">
+            <button class="btn-ghost" id="hud-dock-btn" title="Move bar">${this.inspectorAtBottom ? '▲' : '▼'}</button>
             <button class="btn-secondary" id="hud-exit-btn">${t(lang, 'exit')}</button>
             <button class="btn-secondary" id="hud-reset-btn">${t(lang, 'resetDefault')}</button>
-            <button class="btn-primary" id="hud-save-btn" style="padding:6px 12px;font-size:12px;">${t(lang, 'saveAndUse')}</button>
+            <button class="btn-primary" id="hud-save-btn" style="padding:6px 10px;font-size:11px;">${t(lang, 'saveAndUse')}</button>
           </div>
         </div>
 
         <div class="hud-inspector-row" style="font-size:11px;color:var(--val-cyan);font-weight:700;">
-          <span>${lang === 'th' ? ctrl.labelTh : ctrl.label} (${Math.round(ctrl.x * 100)}%, ${Math.round(ctrl.y * 100)}%)</span>
+          <span id="hud-selected-label"></span>
           <div class="hud-nudge-pad">
             <button class="val-step-btn" data-nudge="left">◄</button>
             <button class="val-step-btn" data-nudge="up">▲</button>
@@ -101,16 +124,16 @@ export class HudEditorView {
         <div class="hud-inspector-row">
           <span style="font-size:11px;min-width:68px;">${lang === 'th' ? 'ขนาดปุ่ม' : 'Size'}</span>
           <div class="val-slider-row" style="flex:1;">
-            <span class="val-slider-val" id="hud-size-val">${ctrl.size}%</span>
-            <input type="range" class="val-range" id="hud-size-range" min="55" max="175" value="${ctrl.size}" />
+            <span class="val-slider-val" id="hud-size-val">100%</span>
+            <input type="range" class="val-range" id="hud-size-range" min="55" max="175" value="100" />
           </div>
         </div>
 
         <div class="hud-inspector-row">
           <span style="font-size:11px;min-width:68px;">${lang === 'th' ? 'ความโปร่งใส' : 'Opacity'}</span>
           <div class="val-slider-row" style="flex:1;">
-            <span class="val-slider-val" id="hud-opa-val">${ctrl.opacity}%</span>
-            <input type="range" class="val-range" id="hud-opa-range" min="15" max="100" value="${ctrl.opacity}" />
+            <span class="val-slider-val" id="hud-opa-val">80%</span>
+            <input type="range" class="val-range" id="hud-opa-range" min="15" max="100" value="80" />
           </div>
         </div>
 
@@ -124,18 +147,11 @@ export class HudEditorView {
         .map((cid) => {
           const c = this.draft.controls[cid];
           const dim = CONTROL_BASE_DIM[cid];
-          const scale = c.size / 100;
           return `
             <div
-              class="hud-drag-item ${dim.rect ? 'rect' : ''} ${cid === this.selectedId ? 'selected' : ''}"
+              class="hud-drag-item ${dim.rect ? 'rect' : ''}"
+              id="hud-node-${cid}"
               data-ctrl="${cid}"
-              style="
-                left:${c.x * 100}%;
-                top:${c.y * 100}%;
-                width:${Math.round(dim.w * scale)}px;
-                height:${Math.round(dim.h * scale)}px;
-                opacity:${c.opacity / 100};
-              "
             >
               <span>${lang === 'th' ? c.labelTh : c.label}</span>
             </div>`;
@@ -144,6 +160,78 @@ export class HudEditorView {
     `;
 
     this.bindEvents();
+    this.syncAllNodesAndInspector();
+  }
+
+  private syncControlNode(cid: HudControlId): void {
+    const el = this.root.querySelector<HTMLElement>(`#hud-node-${cid}`);
+    if (!el) return;
+    const c = this.draft.controls[cid];
+    const dim = CONTROL_BASE_DIM[cid];
+    const scale = c.size / 100;
+    el.style.left = `${c.x * 100}%`;
+    el.style.top = `${c.y * 100}%`;
+    el.style.width = `${Math.round(dim.w * scale)}px`;
+    el.style.height = `${Math.round(dim.h * scale)}px`;
+    el.style.opacity = String(c.opacity / 100);
+    el.classList.toggle('selected', cid === this.selectedId);
+  }
+
+  private syncInspector(): void {
+    const lang = this.store.get().basic.language;
+    const c = this.draft.controls[this.selectedId];
+    const lbl = this.root.querySelector<HTMLElement>('#hud-selected-label');
+    if (lbl) {
+      lbl.textContent = `${lang === 'th' ? c.labelTh : c.label} (${Math.round(c.x * 100)}%, ${Math.round(c.y * 100)}%)`;
+    }
+    const snapX = this.root.querySelector<HTMLElement>('#hud-snap-x');
+    const snapY = this.root.querySelector<HTMLElement>('#hud-snap-y');
+    if (snapX) snapX.style.top = `${c.y * 100}%`;
+    if (snapY) snapY.style.left = `${c.x * 100}%`;
+
+    const sizeRange = this.root.querySelector<HTMLInputElement>('#hud-size-range');
+    const sizeVal = this.root.querySelector<HTMLElement>('#hud-size-val');
+    if (sizeRange) sizeRange.value = String(c.size);
+    if (sizeVal) sizeVal.textContent = `${c.size}%`;
+
+    const opaRange = this.root.querySelector<HTMLInputElement>('#hud-opa-range');
+    const opaVal = this.root.querySelector<HTMLElement>('#hud-opa-val');
+    if (opaRange) opaRange.value = String(c.opacity);
+    if (opaVal) opaVal.textContent = `${c.opacity}%`;
+  }
+
+  private syncAllNodesAndInspector(): void {
+    for (const cid of Object.keys(this.draft.controls) as HudControlId[]) {
+      this.syncControlNode(cid);
+    }
+    this.syncInspector();
+  }
+
+  private handleWinMove(e: PointerEvent): void {
+    if (!this.draggingId || e.pointerId !== this.dragPointerId) return;
+    e.preventDefault();
+
+    let nx = (e.clientX - this.dragOffsetX) / Math.max(1, window.innerWidth);
+    let ny = (e.clientY - this.dragOffsetY) / Math.max(1, window.innerHeight);
+    nx = Math.max(0.04, Math.min(0.96, nx));
+    ny = Math.max(0.06, Math.min(0.94, ny));
+
+    // Gentle magnetic snap to center lines (50%)
+    if (Math.abs(nx - 0.5) < 0.012) nx = 0.5;
+    if (Math.abs(ny - 0.5) < 0.015) ny = 0.5;
+
+    const c = this.draft.controls[this.draggingId];
+    c.x = +nx.toFixed(4);
+    c.y = +ny.toFixed(4);
+
+    this.syncControlNode(this.draggingId);
+    this.syncInspector();
+  }
+
+  private handleWinUp(e: PointerEvent): void {
+    if (e.pointerId !== this.dragPointerId) return;
+    this.draggingId = null;
+    this.dragPointerId = null;
   }
 
   private bindEvents(): void {
@@ -159,7 +247,17 @@ export class HudEditorView {
           topLeftFireZone: this.draft.topLeftFireZone,
         };
         this.draft = { ...cloneHudLayout(pid), ...prevModes };
-        this.render();
+        this.syncAllNodesAndInspector();
+      };
+    }
+
+    const dockBtn = this.root.querySelector<HTMLButtonElement>('#hud-dock-btn');
+    if (dockBtn) {
+      dockBtn.onclick = () => {
+        this.inspectorAtBottom = !this.inspectorAtBottom;
+        const panel = this.root.querySelector<HTMLElement>('#hud-inspector');
+        panel?.classList.toggle('at-bottom', this.inspectorAtBottom);
+        dockBtn.textContent = this.inspectorAtBottom ? '▲' : '▼';
       };
     }
 
@@ -170,7 +268,7 @@ export class HudEditorView {
     if (resetBtn) {
       resetBtn.onclick = () => {
         this.draft = cloneHudLayout(this.draft.presetId);
-        this.render();
+        this.syncAllNodesAndInspector();
       };
     }
 
@@ -189,7 +287,8 @@ export class HudEditorView {
     if (sizeRange) {
       sizeRange.oninput = () => {
         this.draft.controls[this.selectedId].size = Number(sizeRange.value);
-        this.render();
+        this.syncControlNode(this.selectedId);
+        this.syncInspector();
       };
     }
 
@@ -197,20 +296,22 @@ export class HudEditorView {
     if (opaRange) {
       opaRange.oninput = () => {
         this.draft.controls[this.selectedId].opacity = Number(opaRange.value);
-        this.render();
+        this.syncControlNode(this.selectedId);
+        this.syncInspector();
       };
     }
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-nudge]').forEach((btn) => {
       btn.onclick = () => {
         const c = this.draft.controls[this.selectedId];
-        const step = 0.005;
+        const step = 0.004;
         const dir = btn.dataset.nudge;
-        if (dir === 'left') c.x = Math.max(0.05, c.x - step);
-        if (dir === 'right') c.x = Math.min(0.95, c.x + step);
-        if (dir === 'up') c.y = Math.max(0.07, c.y - step);
-        if (dir === 'down') c.y = Math.min(0.93, c.y + step);
-        this.render();
+        if (dir === 'left') c.x = Math.max(0.04, c.x - step);
+        if (dir === 'right') c.x = Math.min(0.96, c.x + step);
+        if (dir === 'up') c.y = Math.max(0.06, c.y - step);
+        if (dir === 'down') c.y = Math.min(0.94, c.y + step);
+        this.syncControlNode(this.selectedId);
+        this.syncInspector();
       };
     });
 
@@ -230,7 +331,9 @@ export class HudEditorView {
     const importBtn = this.root.querySelector<HTMLButtonElement>('#hud-import-code');
     if (importBtn) {
       importBtn.onclick = () => {
-        const raw = window.prompt(lang === 'th' ? 'วางโค้ดเลย์เอาต์ (VALM-HUD-...):' : 'Paste Layout Code:');
+        const raw = window.prompt(
+          lang === 'th' ? 'วางโค้ดเลย์เอาต์ (VALM-HUD-...):' : 'Paste Layout Code:',
+        );
         if (!raw) return;
         const decoded = decodeHudLayoutCode(raw);
         if (!decoded) {
@@ -238,54 +341,29 @@ export class HudEditorView {
           return;
         }
         this.draft = decoded;
-        this.render();
+        this.syncAllNodesAndInspector();
         this.onToast(lang === 'th' ? 'นำเข้าเลย์เอาต์สำเร็จ' : 'Layout imported');
       };
     }
 
-    // Drag-and-drop every control button
+    // Smooth single-touch select + immediate drag on EVERY control node!
     this.root.querySelectorAll<HTMLElement>('[data-ctrl]').forEach((el) => {
       const cid = el.dataset.ctrl as HudControlId;
-      let dragging = false;
-      let offsetX = 0;
-      let offsetY = 0;
-
       el.onpointerdown = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (this.selectedId !== cid) {
-          this.selectedId = cid;
-          this.render();
-          // Re-acquire the re-rendered element only if needed on next drag
-          return;
-        }
-        dragging = true;
-        el.setPointerCapture(e.pointerId);
+
+        const prevId = this.selectedId;
+        this.selectedId = cid;
+        if (prevId !== cid) this.syncControlNode(prevId);
+        this.syncControlNode(cid);
+        this.syncInspector();
+
         const rect = el.getBoundingClientRect();
-        offsetX = e.clientX - (rect.left + rect.width * 0.5);
-        offsetY = e.clientY - (rect.top + rect.height * 0.5);
-      };
-
-      el.onpointermove = (e) => {
-        if (!dragging) return;
-        const nx = Math.max(0.05, Math.min(0.95, (e.clientX - offsetX) / window.innerWidth));
-        const ny = Math.max(0.07, Math.min(0.93, (e.clientY - offsetY) / window.innerHeight));
-        const c = this.draft.controls[cid];
-        c.x = +nx.toFixed(4);
-        c.y = +ny.toFixed(4);
-        el.style.left = `${c.x * 100}%`;
-        el.style.top = `${c.y * 100}%`;
-        const snapX = this.root.querySelector<HTMLElement>('.hud-snap-x');
-        const snapY = this.root.querySelector<HTMLElement>('.hud-snap-y');
-        if (snapX) snapX.style.top = `${c.y * 100}%`;
-        if (snapY) snapY.style.left = `${c.x * 100}%`;
-      };
-
-      el.onpointerup = (e) => {
-        if (!dragging) return;
-        dragging = false;
-        el.releasePointerCapture(e.pointerId);
-        this.render();
+        this.draggingId = cid;
+        this.dragPointerId = e.pointerId;
+        this.dragOffsetX = e.clientX - (rect.left + rect.width * 0.5);
+        this.dragOffsetY = e.clientY - (rect.top + rect.height * 0.5);
       };
     });
   }

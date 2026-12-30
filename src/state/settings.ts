@@ -1,10 +1,13 @@
 import { createDefaultCrosshairProfile, type CrosshairProfile } from '@crosshair/types';
+import type { HapticsMode } from '@input/haptics';
 import { cloneHudLayout, type HudLayoutConfig } from '@input/hudLayout';
 import { createDefaultSensitivity, type SensitivitySettings } from '@input/sensitivity';
+import type { BenchmarkTier } from '@sim/rulesets/drills';
 import type { EnemyRank, WeaponId } from '@sim/types';
 
 export type AppLanguage = 'th' | 'en';
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type FpsLimitOption = 30 | 60 | 90 | 120 | 144 | 0;
 export type ErrorGraphMode = 'off' | 'graph' | 'numbers';
 export type HitSoundType = 'porphyr' | 'synth' | 'crisp';
 
@@ -16,16 +19,27 @@ export interface BasicSettings {
   rotatingMinimap: boolean;
   errorGraphMode: ErrorGraphMode;
   preAimXray: boolean;
+  infiniteAmmo: boolean;
+  recoilEnabled: boolean;
+  playerInvincible: boolean;
   autoRestartOnDeath: boolean;
   autoRestartOnWin: boolean;
   showFps: boolean;
   selectedAgent: 'jett' | 'reyna' | 'iso' | 'chamber' | 'neon' | 'raze';
+  useAssetPack: boolean;
+  botAgentSkin: 'random' | 'jett' | 'reyna' | 'iso' | 'chamber' | 'neon' | 'raze' | 'clove' | 'omen' | 'sage' | 'sova' | 'cypher';
+  fov: number; // Horizontal FOV in degrees (80..120, default 103 like VALORANT)
+  viewmodelOffsetX: number; // -10..+10 (+ pushes gun outward away from crosshair)
+  viewmodelOffsetY: number; // -10..+10 (+ raises gun, - lowers gun)
+  viewmodelOffsetZ: number; // -10..+10 (+ pushes gun farther forward, - pulls closer)
 }
 
 export interface AudioVideoSettings {
   quality: GraphicsQuality;
-  fpsLimit: 30 | 60 | 90 | 120 | 0; // 0 = unlimited
-  resolutionScale: number; // 0.6..1.0
+  fpsLimit: FpsLimitOption; // 0 = Native Max / Unlimited
+  resolutionScale: number; // 0.5..1.0
+  sustainedPerformance: boolean;
+  haptics: HapticsMode;
   masterVolume: number; // 0..1
   sfxVolume: number; // 0..1
   hitVolume: number; // 0..1
@@ -44,6 +58,27 @@ export interface SavedPlaylist {
   items: PlaylistItem[];
 }
 
+export interface DrillRunRecord {
+  timestamp: number;
+  score: number;
+  kills: number;
+  accuracy: number;
+  headshotPct: number;
+  avgReactionMs: number;
+  bestReactionMs: number;
+  grade: BenchmarkTier;
+  rating: number;
+}
+
+export interface ScenarioBaselineStats {
+  baseline: DrillRunRecord | null;
+  previous: DrillRunRecord | null;
+  bestScore: number;
+  bestReactionMs: number;
+  recent: DrillRunRecord[];
+  totalRuns: number;
+}
+
 export interface AppSettings {
   version: number;
   basic: BasicSettings;
@@ -52,6 +87,7 @@ export interface AppSettings {
   crosshair: CrosshairProfile;
   hudLayout: HudLayoutConfig;
   bestScores: Record<string, number>; // key: `${scenarioId}:${rank}`
+  drillHistory: Record<string, DrillRunRecord[]>; // key: `${scenarioId}:${rank}`
   playlists: SavedPlaylist[];
 }
 
@@ -68,15 +104,26 @@ export function createDefaultSettings(): AppSettings {
       rotatingMinimap: true,
       errorGraphMode: 'graph',
       preAimXray: false,
+      infiniteAmmo: false,
+      recoilEnabled: true,
+      playerInvincible: false,
       autoRestartOnDeath: false,
       autoRestartOnWin: false,
       showFps: true,
       selectedAgent: 'jett',
+      useAssetPack: true,
+      botAgentSkin: 'random',
+      fov: 103,
+      viewmodelOffsetX: 0,
+      viewmodelOffsetY: 0,
+      viewmodelOffsetZ: 0,
     },
     audioVideo: {
-      quality: 'medium',
-      fpsLimit: 120,
-      resolutionScale: 0.9,
+      quality: 'high',
+      fpsLimit: 0,
+      resolutionScale: 0.95,
+      sustainedPerformance: false,
+      haptics: 'high',
       masterVolume: 0.75,
       sfxVolume: 0.8,
       hitVolume: 0.9,
@@ -86,6 +133,7 @@ export function createDefaultSettings(): AppSettings {
     crosshair: createDefaultCrosshairProfile(),
     hudLayout: cloneHudLayout('skix-claw'),
     bestScores: {},
+    drillHistory: {},
     playlists: [
       {
         id: 'warmup-daily',
@@ -95,6 +143,16 @@ export function createDefaultSettings(): AppSettings {
           { scenarioId: 'shooting-practice', rank: 'off', weapon: 'vandal' },
           { scenarioId: 'shooting-antiflash', rank: 'gold', weapon: 'vandal' },
           { scenarioId: 'preaim-ascent-a', rank: 'platinum', weapon: 'vandal' },
+        ],
+      },
+      {
+        id: 'baseline-benchmark',
+        name: 'Baseline & Benchmark Routine (4 Drills)',
+        items: [
+          { scenarioId: 'shooting-micro-correction', rank: 'off', weapon: 'vandal' },
+          { scenarioId: 'shooting-doubleshot', rank: 'off', weapon: 'vandal' },
+          { scenarioId: 'reaction-close', rank: 'gold', weapon: 'vandal' },
+          { scenarioId: 'skill-benchmark', rank: 'off', weapon: 'vandal' },
         ],
       },
     ],
@@ -153,6 +211,58 @@ export class SettingsStore {
       return true;
     }
     return false;
+  }
+
+  recordRunHistory(scenarioId: string, rank: EnemyRank, run: DrillRunRecord): ScenarioBaselineStats {
+    const key = `${scenarioId}:${rank}`;
+    if (!this.data.drillHistory) this.data.drillHistory = {};
+    const list = this.data.drillHistory[key] ? [...this.data.drillHistory[key]] : [];
+    const baseline = list.length > 0 ? list[0] : null;
+    const previous = list.length > 0 ? list[list.length - 1] : null;
+    list.push(run);
+    // Always preserve index 0 (initial baseline) + most recent 11 runs
+    if (list.length > 12) {
+      const trimmed = [list[0], ...list.slice(list.length - 11)];
+      this.data.drillHistory[key] = trimmed;
+    } else {
+      this.data.drillHistory[key] = list;
+    }
+    this.save();
+    for (const fn of this.listeners) fn(this.data);
+    return this.computeBaselineStats(key, baseline, previous);
+  }
+
+  getBaselineStats(scenarioId: string, rank: EnemyRank): ScenarioBaselineStats {
+    const key = `${scenarioId}:${rank}`;
+    const list = this.data.drillHistory?.[key] ?? [];
+    const baseline = list.length > 0 ? list[0] : null;
+    const previous = list.length > 1 ? list[list.length - 2] : null;
+    return this.computeBaselineStats(key, baseline, previous);
+  }
+
+  private computeBaselineStats(
+    key: string,
+    baseline: DrillRunRecord | null,
+    previous: DrillRunRecord | null,
+  ): ScenarioBaselineStats {
+    const list = this.data.drillHistory?.[key] ?? [];
+    let bestScore = this.data.bestScores[key] ?? 0;
+    let bestReactionMs = 0;
+    for (const r of list) {
+      if (r.score > bestScore) bestScore = r.score;
+      const ms = r.bestReactionMs > 0 ? r.bestReactionMs : r.avgReactionMs;
+      if (ms > 0 && (bestReactionMs === 0 || ms < bestReactionMs)) {
+        bestReactionMs = ms;
+      }
+    }
+    return {
+      baseline,
+      previous,
+      bestScore,
+      bestReactionMs,
+      recent: list.slice(-8),
+      totalRuns: list.length,
+    };
   }
 
   getBestScore(scenarioId: string, rank: EnemyRank): number {

@@ -134,6 +134,7 @@ export function stepWeapon(
   rng: ShotRandom,
   infiniteAmmo = false,
   dt = TICK_DT,
+  recoilEnabled = true,
 ): FiredShot | null {
   const spec = WEAPON_SPECS[state.weaponId];
 
@@ -141,7 +142,11 @@ export function stepWeapon(
   if (state.equipTimer > 0) state.equipTimer = Math.max(0, state.equipTimer - dt);
   if (state.fireCooldown > 0) state.fireCooldown = Math.max(0, state.fireCooldown - dt);
 
-  if (state.reloading) {
+  if (infiniteAmmo && spec.magazine > 0) {
+    state.reloading = false;
+    state.reloadTimer = 0;
+    state.ammo = spec.magazine;
+  } else if (state.reloading) {
     state.reloadTimer -= dt;
     if (state.reloadTimer <= 0) {
       state.reloading = false;
@@ -150,31 +155,46 @@ export function stepWeapon(
     }
   }
 
-  // Movement error (instantaneous + slight smoothing)
-  const targetMoveErr = computeMovementErrorDeg(motion, spec);
-  const moveSmooth = Math.min(1, dt * 28);
-  state.movementErrorDeg += (targetMoveErr - state.movementErrorDeg) * moveSmooth;
+  // Movement error: instant deadzone reset (authentic VALORANT counter-strafing)
+  const targetMoveErr = recoilEnabled ? computeMovementErrorDeg(motion, spec) : 0;
+  if (targetMoveErr <= 0.001) {
+    state.movementErrorDeg = 0;
+  } else {
+    state.movementErrorDeg += (targetMoveErr - state.movementErrorDeg) * Math.min(1, dt * 38);
+  }
 
-  // Recover spray & recoil when not actively firing
-  const recoverRate = dt / Math.max(0.1, spec.recoverySeconds);
-  if (state.fireCooldown <= 0 || !triggerDown) {
-    state.sprayProgress = Math.max(0, state.sprayProgress - recoverRate * 6.5);
-    state.tapBank = Math.max(0, state.tapBank - dt / Math.max(0.1, spec.tapResetSeconds));
-    state.recoilPitchDeg = Math.max(
-      0,
-      state.recoilPitchDeg - (spec.recoilPitchMax / Math.max(0.12, spec.recoverySeconds)) * dt,
-    );
-    state.recoilYawDeg *= Math.max(0, 1 - dt * 10);
+  // Recover spray & recoil when not actively firing (or reset immediately if recoil disabled)
+  if (!recoilEnabled) {
+    state.sprayProgress = 0;
+    state.tapBank = 0;
+    state.recoilPitchDeg = 0;
+    state.recoilYawDeg = 0;
+  } else {
+    const recoverRate = dt / Math.max(0.1, spec.recoverySeconds);
+    if (state.fireCooldown <= 0 || !triggerDown) {
+      state.sprayProgress = Math.max(0, state.sprayProgress - recoverRate * 6.5);
+      state.tapBank = Math.max(0, state.tapBank - dt / Math.max(0.1, spec.tapResetSeconds));
+      state.recoilPitchDeg = Math.max(
+        0,
+        state.recoilPitchDeg - (spec.recoilPitchMax / Math.max(0.12, spec.recoverySeconds)) * dt,
+      );
+      state.recoilYawDeg *= Math.max(0, 1 - dt * 10);
+    }
   }
 
   const isAds = state.zoomIndex > 0;
   const baseSpread = isAds ? spec.firstShotSpreadAds : spec.firstShotSpreadHip;
   const crouchMult = motion.crouchRatio > 0.5 ? spec.crouchSpreadMult : 1.0;
 
-  const sprayRatio = Math.min(1, state.sprayProgress / 9.0);
-  state.firingErrorDeg =
-    (baseSpread + (spec.maxSpraySpread - baseSpread) * sprayRatio * sprayRatio) * crouchMult;
-  state.totalSpreadDeg = state.firingErrorDeg + state.movementErrorDeg;
+  if (!recoilEnabled) {
+    state.firingErrorDeg = 0;
+    state.totalSpreadDeg = 0;
+  } else {
+    const sprayRatio = Math.min(1, state.sprayProgress / 9.0);
+    state.firingErrorDeg =
+      (baseSpread + (spec.maxSpraySpread - baseSpread) * sprayRatio * sprayRatio) * crouchMult;
+    state.totalSpreadDeg = state.firingErrorDeg + state.movementErrorDeg;
+  }
 
   // Check fire condition
   const justPressed = triggerDown && !state.prevTriggerDown;
@@ -191,7 +211,7 @@ export function stepWeapon(
     return null;
   }
 
-  if (state.ammo <= 0) {
+  if (!infiniteAmmo && state.ammo <= 0) {
     startReload(state, true);
     return null;
   }
@@ -203,15 +223,19 @@ export function stepWeapon(
   const rof = isAds ? spec.fireRateAds : spec.fireRateHip;
   state.fireCooldown = 1 / rof;
 
-  // Powered cone spread (openVaim `powered_cone`)
-  const u = rng.next();
-  const angle = rng.next() * Math.PI * 2;
-  const radiusDeg = Math.pow(u, 0.72) * state.totalSpreadDeg;
-  const spreadYaw = Math.cos(angle) * radiusDeg;
-  const spreadPitch = Math.sin(angle) * radiusDeg;
+  // Powered cone spread (openVaim `powered_cone`) — pinpoint 0° when recoil is disabled
+  let shotYawDeg = 0;
+  let shotPitchDeg = 0;
+  if (recoilEnabled) {
+    const u = rng.next();
+    const angle = rng.next() * Math.PI * 2;
+    const radiusDeg = Math.pow(u, 0.72) * state.totalSpreadDeg;
+    const spreadYaw = Math.cos(angle) * radiusDeg;
+    const spreadPitch = Math.sin(angle) * radiusDeg;
 
-  const shotYawDeg = state.recoilYawDeg + spreadYaw;
-  const shotPitchDeg = state.recoilPitchDeg + spreadPitch;
+    shotYawDeg = state.recoilYawDeg + spreadYaw;
+    shotPitchDeg = state.recoilPitchDeg + spreadPitch;
+  }
 
   const result: FiredShot = {
     weaponId: state.weaponId,
@@ -223,30 +247,32 @@ export function stepWeapon(
     ads: isAds,
   };
 
-  // Advance recoil & spray for next shot
-  const effectiveShot = state.sprayProgress + state.tapBank;
-  state.sprayProgress = Math.min(12, state.sprayProgress + 1.0);
-  state.tapBank = Math.min(2.5, state.tapBank + 0.35);
+  // Advance recoil & spray for next shot (only when recoilEnabled)
+  if (recoilEnabled) {
+    const effectiveShot = state.sprayProgress + state.tapBank;
+    state.sprayProgress = Math.min(12, state.sprayProgress + 1.0);
+    state.tapBank = Math.min(2.5, state.tapBank + 0.35);
 
-  const adsRecoilScale = isAds ? 0.82 : 1.0;
-  const crouchRecoilScale = motion.crouchRatio > 0.5 ? 0.85 : 1.0;
-  const pitchKick =
-    spec.recoilPitchPerShot *
-    adsRecoilScale *
-    crouchRecoilScale *
-    Math.max(0.25, 1 - state.recoilPitchDeg / Math.max(0.5, spec.recoilPitchMax));
-  state.recoilPitchDeg = Math.min(spec.recoilPitchMax, state.recoilPitchDeg + pitchKick);
+    const adsRecoilScale = isAds ? 0.82 : 1.0;
+    const crouchRecoilScale = motion.crouchRatio > 0.5 ? 0.85 : 1.0;
+    const pitchKick =
+      spec.recoilPitchPerShot *
+      adsRecoilScale *
+      crouchRecoilScale *
+      Math.max(0.25, 1 - state.recoilPitchDeg / Math.max(0.5, spec.recoilPitchMax));
+    state.recoilPitchDeg = Math.min(spec.recoilPitchMax, state.recoilPitchDeg + pitchKick);
 
-  if (effectiveShot >= spec.protectedShots) {
-    if (rng.next() < spec.switchChance) {
-      state.yawSign = state.yawSign === 1 ? -1 : 1;
+    if (effectiveShot >= spec.protectedShots) {
+      if (rng.next() < spec.switchChance) {
+        state.yawSign = state.yawSign === 1 ? -1 : 1;
+      }
+      const yawStep =
+        (spec.recoilYawMax / 3.5) * adsRecoilScale * crouchRecoilScale * (0.65 + 0.35 * rng.next());
+      state.recoilYawDeg = Math.max(
+        -spec.recoilYawMax,
+        Math.min(spec.recoilYawMax, state.recoilYawDeg + state.yawSign * yawStep),
+      );
     }
-    const yawStep =
-      (spec.recoilYawMax / 3.5) * adsRecoilScale * crouchRecoilScale * (0.65 + 0.35 * rng.next());
-    state.recoilYawDeg = Math.max(
-      -spec.recoilYawMax,
-      Math.min(spec.recoilYawMax, state.recoilYawDeg + state.yawSign * yawStep),
-    );
   }
 
   if (spec.unscopeAfterShot && state.zoomIndex > 0) {
@@ -257,7 +283,6 @@ export function stepWeapon(
     startReload(state, true);
   }
 
-  // Ensure movement epsilon reference stays used
   void MOVEMENT_RULES.walkSpeedEpsilon;
 
   return result;

@@ -7,6 +7,7 @@ import {
   type CrosshairReticleConfig,
 } from '@crosshair/types';
 import type { GyroManager } from '@input/gyro';
+import type { HapticsMode } from '@input/haptics';
 import {
   cloneHudLayout,
   HUD_LAYOUT_PRESETS,
@@ -14,6 +15,7 @@ import {
   type JoystickMode,
   type LeftFireMode,
 } from '@input/hudLayout';
+import { nativeDevice } from '@input/nativeDevice';
 import {
   PRO_SENSITIVITY_PRESETS,
   TOUCH_PRESETS,
@@ -21,28 +23,43 @@ import {
   type RotationMode,
   type TouchPresetId,
 } from '@input/sensitivity';
+import { detectHardwareProfile } from '@render/hardwareTier';
+import {
+  ASSET_PACKS,
+  OPENVAIM_AGENTS,
+  OPENVAIM_PLAYER_ARMS,
+  type AssetPackId,
+  type PlayableAgentId,
+} from '@render/openVaimCatalog';
+import type { AssetPackStore, PackDownloadProgress } from '@state/assetPackStore';
 import type {
   AppLanguage,
   AppSettings,
   ErrorGraphMode,
+  FpsLimitOption,
   GraphicsQuality,
   HitSoundType,
   SettingsStore,
 } from '@state/settings';
 import { t } from './i18n';
+import { ICONS } from './icons';
 
-export type SettingsTabId = 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair';
+export type SettingsTabId = 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair' | 'packs';
 
 export interface SettingsModalCallbacks {
   onClose: () => void;
   onOpenHudEditor: () => void;
   onToast: (msg: string) => void;
+  getRenderInfo?: () => { widthPx: number; heightPx: number; pixelRatio: number };
+  getWebGLContext?: () => WebGLRenderingContext | WebGL2RenderingContext;
+  onTestHaptic?: () => void;
 }
 
 export class SettingsModalView {
   private root: HTMLElement;
   private store: SettingsStore;
   private gyro: GyroManager;
+  private packStore: AssetPackStore;
   private callbacks: SettingsModalCallbacks;
 
   private activeTab: SettingsTabId = 'sensitivity';
@@ -52,23 +69,29 @@ export class SettingsModalView {
   private xhSimMove = false;
   private xhSimFire = false;
   private gyroPollTimer: number | null = null;
+  private openedAt = 0;
+  private activeDownload: PackDownloadProgress | null = null;
 
   constructor(
     root: HTMLElement,
     store: SettingsStore,
     gyro: GyroManager,
+    packStore: AssetPackStore,
     callbacks: SettingsModalCallbacks,
   ) {
     this.root = root;
     this.store = store;
     this.gyro = gyro;
+    this.packStore = packStore;
     this.callbacks = callbacks;
   }
 
   open(tab: SettingsTabId = 'sensitivity'): void {
     this.activeTab = tab;
+    this.openedAt = performance.now();
     this.root.classList.remove('hidden');
     this.render();
+    this.updateGyroReadout();
     this.startGyroReadoutPoll();
   }
 
@@ -78,18 +101,31 @@ export class SettingsModalView {
     this.callbacks.onClose();
   }
 
+  private updateGyroReadout(): void {
+    const el = this.root.querySelector<HTMLElement>('#gyro-live-readout');
+    if (!el) return;
+    const r = this.gyro.getLatestReading();
+    const hz = this.gyro.getSamplingHz();
+    const hiTag = this.gyro.isHighSamplingActive() ? ' • High-Sampling' : '';
+    const hzSuffix = hz > 0 ? ` ${hz}Hz${hiTag}` : '';
+    const srcLabel =
+      r.source === 'native-android'
+        ? `Native${hzSuffix || ' 400Hz'}`
+        : r.source === 'generic-sensor'
+          ? `Sensor API${hzSuffix}`
+          : r.source === 'devicemotion'
+            ? `DeviceMotion${hzSuffix}`
+            : 'Idle';
+    el.textContent = this.gyro.isRunning()
+      ? `[${srcLabel}] Yaw: ${r.yawDegPerSec.toFixed(1)}°/s | Pitch: ${r.pitchDegPerSec.toFixed(1)}°/s`
+      : this.gyro.isSupported()
+        ? 'Ready (Tap Enable to calibrate)'
+        : 'No Gyro sensor detected on this device';
+  }
+
   private startGyroReadoutPoll(): void {
     this.stopGyroReadoutPoll();
-    this.gyroPollTimer = window.setInterval(() => {
-      const el = this.root.querySelector<HTMLElement>('#gyro-live-readout');
-      if (!el) return;
-      const r = this.gyro.getLatestReading();
-      el.textContent = this.gyro.isRunning()
-        ? `Yaw: ${r.yawDegPerSec.toFixed(1)}°/s | Pitch: ${r.pitchDegPerSec.toFixed(1)}°/s`
-        : this.gyro.isSupported()
-          ? 'Ready (Tap Enable to calibrate)'
-          : 'No Gyro sensor detected on this device';
-    }, 100);
+    this.gyroPollTimer = window.setInterval(() => this.updateGyroReadout(), 80);
   }
 
   private stopGyroReadoutPoll(): void {
@@ -134,11 +170,12 @@ export class SettingsModalView {
       { id: 'agents', label: t(lang, 'setAgents') },
       { id: 'sensitivity', label: t(lang, 'setSensitivity') },
       { id: 'crosshair', label: t(lang, 'setCrosshair') },
+      { id: 'packs', label: `<span class="inline-ico">${ICONS.packDownload}<span>${t(lang, 'setPacks')}</span></span>` },
     ];
 
     this.root.innerHTML = `
       <div class="settings-topbar">
-        <button class="settings-back" id="set-back-btn">❮ ${t(lang, 'settings')}</button>
+        <button class="settings-back" id="set-back-btn">&lsaquo; ${t(lang, 'settings')}</button>
         <div style="display:flex;gap:8px;align-items:center;">
           <button class="btn-secondary" id="set-reset-btn">${t(lang, 'resetDefault')}</button>
         </div>
@@ -165,6 +202,8 @@ export class SettingsModalView {
     this.bindEvents();
     if (this.activeTab === 'crosshair') {
       this.drawCrosshairPreview();
+    } else if (this.activeTab === 'sensitivity' && this.sensSubTab === 'gyro') {
+      this.updateGyroReadout();
     }
   }
 
@@ -174,6 +213,7 @@ export class SettingsModalView {
     if (this.activeTab === 'audiovideo') return this.renderAudioVideoTab(s, lang);
     if (this.activeTab === 'agents') return this.renderAgentsTab(s, lang);
     if (this.activeTab === 'sensitivity') return this.renderSensitivityTab(s, lang);
+    if (this.activeTab === 'packs') return this.renderPacksTab(s, lang);
     return this.renderCrosshairTab(s, lang);
   }
 
@@ -219,6 +259,47 @@ export class SettingsModalView {
         </div>
       </div>
 
+      <div class="section-bar">${lang === 'th' ? 'มุมมองกล้องและตำแหน่งปืน (FOV & Viewmodel)' : 'Camera FOV & Viewmodel Position'}</div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ระยะมุมมองกล้อง (FOV)' : 'Field of View (FOV)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ค่ามาตรฐาน VALORANT = 103° (ปรับกว้างขึ้น/แคบลงได้ 80°–120°)' : 'VALORANT standard = 103° (adjustable 80°–120°)'}</div>
+        </div>
+        ${this.renderSlider('basic-fov', Math.round(b.fov ?? 103), 80, 120, 1, '°', 103, lang === 'th' ? '103°' : 'Std')}
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ระยะห่างปืนจากเป้า (ออกข้างซ้าย/ขวา)' : 'Weapon Distance from Crosshair (Side)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ปรับบวก (+) = ดันปืนออกห่างจากเป้ากลางจอ (รองรับทั้งมือขวาและมือซ้าย)' : 'Positive (+) pushes gun outward away from center crosshair'}</div>
+        </div>
+        ${this.renderSlider('basic-vm-x', Math.round(b.viewmodelOffsetX ?? 0), -10, 10, 1, '', 0, '0')}
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ระยะปืน ใกล้-ไกล (Depth)' : 'Weapon Depth (Near / Far)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ปรับบวก (+) = ดันปืนออกไปข้างหน้าไกลขึ้น | ลบ (-) = ดึงเข้าใกล้ตัว' : 'Positive (+) pushes weapon farther forward | Negative (-) pulls closer'}</div>
+        </div>
+        ${this.renderSlider('basic-vm-z', Math.round(b.viewmodelOffsetZ ?? 0), -10, 10, 1, '', 0, '0')}
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ความสูงปืน ขึ้น-ลง (Height)' : 'Weapon Height (Up / Down)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ปรับระดับความสูงของตัวปืนและแขนให้อยู่ในมุมที่ถนัด' : 'Raise (+) or lower (-) the 1P weapon viewmodel'}</div>
+        </div>
+        ${this.renderSlider('basic-vm-y', Math.round(b.viewmodelOffsetY ?? 0), -10, 10, 1, '', 0, '0')}
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-title">${lang === 'th' ? 'คืนค่ามุมมองและตำแหน่งปืนมาตรฐาน' : 'Reset FOV & Viewmodel Position'}</div>
+        <button class="btn-secondary" id="basic-vm-reset">${lang === 'th' ? 'รีเซ็ต FOV & ปืน' : 'Reset FOV & Gun'}</button>
+      </div>
+
+      <div class="section-bar">${lang === 'th' ? 'ตัวช่วยและกติกาฝึกซ้อม' : 'Training Aids & Rules'}</div>
+
       <div class="setting-row">
         <div class="setting-row-title">${lang === 'th' ? 'กราฟ Shooting Error (สไตล์ openVaim/VALORANT)' : 'Shooting Error Graph'}</div>
         <div class="setting-controls">
@@ -231,6 +312,36 @@ export class SettingsModalView {
             )
             .join('')}
         </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'กระสุนไม่จำกัด (ไม่ต้องรีโหลด)' : 'Infinite Ammo (No Reload)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ยิงต่อเนื่องได้ไม่จำกัดแม็ก ไม่ต้องกดรีโหลดระหว่างซ้อม' : 'Keep magazine full at all times without reloading'}</div>
+        </div>
+        <button class="val-choice ${b.infiniteAmmo ? 'active' : ''}" data-basic-toggle="infiniteAmmo">
+          <span class="val-diamond"></span>${b.infiniteAmmo ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'แรงดีดปืนและกระสุนกระจาย (Weapon Recoil)' : 'Weapon Recoil & Spread'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'เปิด = แรงดีดสไตล์ VALORANT แท้ | ปิด = ยิงตรงจุดกลาง 100% ไม่มีดีด' : 'ON = authentic VALORANT spray/recoil | OFF = zero recoil raw aim'}</div>
+        </div>
+        <button class="val-choice ${b.recoilEnabled ? 'active' : ''}" data-basic-toggle="recoilEnabled">
+          <span class="val-diamond"></span>${b.recoilEnabled ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'โหมดอมตะ (ไม่ตายเมื่อโดนบอทยิง)' : 'Invincible / No Death Mode'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'เปิดไว้หากต้องการซ้อมต่อเนื่องโดยไม่จบรอบเมื่อโดนบอทยิง' : 'Prevent round end from bot damage while practicing'}</div>
+        </div>
+        <button class="val-choice ${b.playerInvincible ? 'active' : ''}" data-basic-toggle="playerInvincible">
+          <span class="val-diamond"></span>${b.playerInvincible ? 'ON' : 'OFF'}
+        </button>
       </div>
 
       <div class="setting-row">
@@ -352,13 +463,54 @@ export class SettingsModalView {
 
   private renderAudioVideoTab(s: AppSettings, lang: AppLanguage): string {
     const av = s.audioVideo;
+    const hw = detectHardwareProfile(this.callbacks.getWebGLContext?.() ?? null);
+    const resInfo = this.callbacks.getRenderInfo?.();
+    const isAndroidNative = nativeDevice.isNativeAndroid();
+    const curHz = isAndroidNative ? nativeDevice.getCurrentRefreshRate() : 0;
+    const ratesTxt = isAndroidNative ? nativeDevice.getSupportedRefreshRates().join('/') + 'Hz' : `${hw.maxRefreshHz}Hz`;
+    const thermal = nativeDevice.getThermalLevel();
+    const thermalColor =
+      thermal === 'cool'
+        ? 'var(--val-cyan)'
+        : thermal === 'warm'
+          ? 'var(--val-gold)'
+          : 'var(--val-red)';
+    const sustainedSupported = nativeDevice.isSustainedPerformanceSupported();
+
     return `
-      <div class="section-bar">${lang === 'th' ? 'กราฟิกและเฟรมเรต' : 'Video & Performance'}</div>
+      <div class="section-bar">${lang === 'th' ? 'กราฟิก เฟรมเรต และฮาร์ดแวร์ (Video & Performance)' : 'Video & Hardware Performance'}</div>
+
+      <div class="hw-tier-card">
+        <div style="min-width:220px;flex:1;">
+          <div class="inline-ico" style="font-size:12px;font-weight:900;color:var(--val-cyan);">
+            ${ICONS.cpuChip}
+            <span>${hw.tierLabel}</span>
+            ${isAndroidNative && curHz > 0 ? `<span class="pack-badge ok" style="margin-left:4px;">${curHz}Hz ACTIVE</span>` : ''}
+            ${isAndroidNative ? `<span style="font-size:10px;color:${thermalColor};margin-left:4px;">• THERMAL: ${thermal.toUpperCase()}</span>` : ''}
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">
+            GPU: <b style="color:var(--text-main);">${hw.gpuRenderer}</b> • ${hw.cpuCores} Threads${hw.deviceMemoryGb ? ` • ${hw.deviceMemoryGb}GB` : ''} • Display: ${ratesTxt}
+          </div>
+          ${
+            resInfo
+              ? `<div style="font-size:10.5px;color:var(--val-gold);margin-top:2px;" id="av-live-res-readout">
+                  ${lang === 'th' ? 'ความละเอียดเรนเดอร์จริง' : 'Active Render Buffer'}: <b>${resInfo.widthPx}×${resInfo.heightPx}px</b> (${resInfo.pixelRatio}x DPR)
+                </div>`
+              : ''
+          }
+        </div>
+        <button class="btn-primary btn-ico" id="av-auto-detect" style="padding:7px 12px;font-size:11px;">
+          ${ICONS.bolt}<span>${lang === 'th' ? 'จูนอัตโนมัติตามสเปก' : 'Auto-Optimize'}</span>
+        </button>
+      </div>
 
       <div class="setting-row">
-        <div class="setting-row-title">${lang === 'th' ? 'คุณภาพกราฟิก' : 'Graphics Quality'}</div>
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'คุณภาพกราฟิก (Graphics Quality)' : 'Graphics Quality'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ปรับ DPR สูงสุด, Anisotropic Filtering, เงาใต้เท้าบอท, แสงปากกระบอก และจำนวนรอยกระสุนจริง' : 'Scales native DPR cap, Anisotropy, Contact Shadows, Muzzle Light & Bullet Decals'}</div>
+        </div>
         <div class="setting-controls">
-          ${(['low', 'medium', 'high'] as GraphicsQuality[])
+          ${(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[])
             .map(
               (q) => `
             <button class="val-choice ${av.quality === q ? 'active' : ''}" data-av-qual="${q}">
@@ -370,9 +522,12 @@ export class SettingsModalView {
       </div>
 
       <div class="setting-row">
-        <div class="setting-row-title">${lang === 'th' ? 'จำกัดเฟรมเรต (FPS Limit)' : 'FPS Limit'}</div>
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ปลดล็อกรีเฟรชเรต / จำกัดเฟรมเรต (Target FPS)' : 'Native Refresh Rate & FPS Limit'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'บน Android APK จะสั่งปลดล็อก Display Mode 90Hz / 120Hz / 144Hz ของจออัตโนมัติ' : 'Unlocks native 90Hz / 120Hz / 144Hz Display.Mode on Android APK'}</div>
+        </div>
         <div class="setting-controls">
-          ${([30, 60, 90, 120, 0] as const)
+          ${([30, 60, 90, 120, 144, 0] as FpsLimitOption[])
             .map(
               (f) => `
             <button class="val-choice ${av.fpsLimit === f ? 'active' : ''}" data-av-fps="${f}">
@@ -384,8 +539,61 @@ export class SettingsModalView {
       </div>
 
       <div class="setting-row">
-        <div class="setting-row-title">${lang === 'th' ? 'ความละเอียดภาพ (Resolution Scale)' : 'Resolution Scale'}</div>
-        ${this.renderSlider('av-res', Math.round(av.resolutionScale * 100), 60, 100, 5, '%')}
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ความละเอียดภาพ 3D (Resolution Scale)' : '3D Resolution Scale'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ลดเหลือ 65–80% บนมือถือรุ่นประหยัดหรือ Safari เพื่อดันเฟรมเรตนิ่งสนิท' : 'Lower to 65–80% on budget phones or mobile browsers for locked frame times'}</div>
+        </div>
+        ${this.renderSlider('av-res', Math.round(av.resolutionScale * 100), 50, 100, 5, '%', 95, 'Rec')}
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'แสดงตัววัด FPS & Frame Time (ms) บน HUD' : 'Show Live FPS & Frame-Time (ms)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'แสดงความนิ่งของเฟรมเรตจริงเป็น FPS และมิลลิวินาทีต่อเฟรมด้านบนจอ' : 'Displays real-time FPS and per-frame latency in milliseconds on top HUD'}</div>
+        </div>
+        <button class="val-choice ${s.basic.showFps ? 'active' : ''}" id="av-toggle-showfps">
+          <span class="val-diamond"></span>${s.basic.showFps ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'โหมดคุมความร้อนเฟรมเรตนิ่ง (Sustained Performance)' : 'Sustained Performance Mode'}</div>
+          <div class="setting-row-sub">${
+            sustainedSupported
+              ? lang === 'th'
+                ? 'เปิดใช้งาน Android Sustained Performance ป้องกัน CPU/GPU ดรอปความเร็วเมื่อเครื่องร้อน'
+                : 'Locks steady Android CPU/GPU clocks to prevent thermal throttling spikes'
+              : lang === 'th'
+                ? 'ทำงานอัตโนมัติบน Android APK รุ่นที่ฮาร์ดแวร์รองรับ Sustained Mode'
+                : 'Active on Android APK devices supporting Window.setSustainedPerformanceMode'
+          }</div>
+        </div>
+        <button class="val-choice ${av.sustainedPerformance ? 'active' : ''}" id="av-toggle-sustained">
+          <span class="val-diamond"></span>${av.sustainedPerformance ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      <div class="section-bar">${lang === 'th' ? 'ระบบสั่นตอบสนอง (Tactical Combat Haptics)' : 'Tactical Combat Haptics'}</div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'แรงสั่นตอนยิง / ยิงหัว / แตะปุ่ม HUD' : 'Combat & HUD Haptic Feedback'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'แยกน้ำหนักแรงสั่นตามชนิดปืน (Vandal / Operator / Phantom) และจังหวะสั่นคู่เมื่อ Headshot' : 'Weapon-weighted recoil pulse, double-tick headshot dink & zero-lag HUD clicks'}</div>
+        </div>
+        <div class="setting-controls">
+          ${(['off', 'low', 'high'] as HapticsMode[])
+            .map(
+              (hm) => `
+            <button class="val-choice ${(av.haptics ?? 'high') === hm ? 'active' : ''}" data-av-haptics="${hm}">
+              <span class="val-diamond"></span>${hm.toUpperCase()}
+            </button>`,
+            )
+            .join('')}
+          <button class="btn-secondary btn-ico" id="av-test-haptic" style="padding:5px 10px;font-size:11px;">
+            ${ICONS.bolt}<span>${lang === 'th' ? 'ทดสอบสั่น' : 'Test'}</span>
+          </button>
+        </div>
       </div>
 
       <div class="section-bar">${lang === 'th' ? 'เสียง (Audio)' : 'Audio'}</div>
@@ -422,29 +630,75 @@ export class SettingsModalView {
   }
 
   private renderAgentsTab(s: AppSettings, lang: AppLanguage): string {
-    const agents: { id: AppSettings['basic']['selectedAgent']; name: string; role: string }[] = [
-      { id: 'jett', name: 'Jett', role: 'Duelist — Dash / Updraft (Phase 2)' },
-      { id: 'reyna', name: 'Reyna', role: 'Duelist — Devour / Dismiss (Phase 2)' },
-      { id: 'iso', name: 'Iso', role: 'Duelist — Double Tap Shield (Phase 2)' },
-      { id: 'chamber', name: 'Chamber', role: 'Sentinel — Headhunter / Tour de Force (Phase 2)' },
-      { id: 'neon', name: 'Neon', role: 'Duelist — High Gear / Slide (Phase 2)' },
-      { id: 'raze', name: 'Raze', role: 'Duelist — Blast Pack (Phase 2)' },
+    const busy = this.packStore.isDownloading();
+    const prog = this.activeDownload;
+    const agents: { id: PlayableAgentId; name: string; role: string }[] = [
+      { id: 'jett', name: 'Jett', role: 'Duelist — 1P Hands & Sleeves' },
+      { id: 'reyna', name: 'Reyna', role: 'Duelist — 1P Hands & Sleeves' },
+      { id: 'iso', name: 'Iso', role: 'Duelist — 1P Hands & Sleeves' },
+      { id: 'chamber', name: 'Chamber', role: 'Sentinel — 1P Hands & Sleeves' },
+      { id: 'neon', name: 'Neon', role: 'Duelist — 1P Hands & Sleeves' },
+      { id: 'raze', name: 'Raze', role: 'Duelist — 1P Hands & Sleeves' },
     ];
     return `
-      <div class="section-bar">${lang === 'th' ? 'เลือก Agent ฝึกซ้อม' : 'Training Agent'}</div>
-      ${agents
-        .map(
-          (ag) => `
-        <div class="setting-row">
-          <div>
-            <div class="setting-row-title">${ag.name}</div>
-            <div class="setting-row-sub">${ag.role}</div>
+      <div class="section-bar">${lang === 'th' ? 'เลือก Agent และมือมุมมองบุคคลที่ 1 (1P Agent Hands)' : 'Select Agent & 1P Hands'}</div>
+      ${
+        prog
+          ? `
+        <div class="pack-progress-card">
+          <div class="pack-progress-head">
+            <span>${lang === 'th' ? 'กำลังดาวน์โหลด' : 'Downloading'}: <b>${prog.currentFile}</b> (${prog.fileIndex}/${prog.totalFiles})</span>
+            <span style="color:var(--val-cyan);font-weight:800;">${prog.percent}%</span>
           </div>
-          <button class="val-choice ${s.basic.selectedAgent === ag.id ? 'active' : ''}" data-agent="${ag.id}">
-            <span class="val-diamond"></span>${s.basic.selectedAgent === ag.id ? 'ACTIVE' : 'SELECT'}
-          </button>
-        </div>`,
-        )
+          <div class="pack-progress-track">
+            <div class="pack-progress-fill" style="width:${prog.percent}%"></div>
+          </div>
+        </div>
+      `
+          : ''
+      }
+      ${agents
+        .map((ag) => {
+          const spec = OPENVAIM_PLAYER_ARMS[ag.id];
+          const hasArms = this.packStore.hasAgentArms(ag.id);
+          const mb = (spec.totalBytes / (1024 * 1024)).toFixed(1);
+          const active = s.basic.selectedAgent === ag.id;
+          return `
+        <div class="setting-row" style="flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="width:12px;height:12px;border-radius:50%;background:${spec.cuffColor};box-shadow:0 0 8px ${spec.cuffColor};flex-shrink:0;"></span>
+            <div>
+              <div class="setting-row-title">
+                ${ag.name}
+                <span class="pack-badge ${hasArms ? 'ok' : ''}" style="margin-left:6px;font-size:10px;">
+                  ${
+                    hasArms
+                      ? lang === 'th'
+                        ? 'มือ 3D พร้อม'
+                        : '3D Ready'
+                      : lang === 'th'
+                        ? 'ยังไม่โหลดมือ 3D'
+                        : 'Not Downloaded'
+                  }
+                </span>
+              </div>
+              <div class="setting-row-sub">${ag.role}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${
+              !hasArms
+                ? `<button class="btn-secondary btn-ico" data-dl-agent-arms="${ag.id}" style="padding:6px 10px;font-size:11px;" ${busy ? 'disabled' : ''}>
+                    ${ICONS.packDownload}<span>${lang === 'th' ? `โหลดมือ 3D (${mb} MB)` : `3D Hands (${mb} MB)`}</span>
+                  </button>`
+                : ''
+            }
+            <button class="val-choice ${active ? 'active' : ''}" data-agent="${ag.id}">
+              <span class="val-diamond"></span>${active ? 'ACTIVE' : 'SELECT'}
+            </button>
+          </div>
+        </div>`;
+        })
         .join('')}
     `;
   }
@@ -460,7 +714,7 @@ export class SettingsModalView {
           <button class="subtab ${this.sensSubTab === 'gyro' ? 'active' : ''}" data-sens-sub="gyro">${t(lang, 'gyroTab')}</button>
         </div>
         <select class="val-select" id="pro-sens-preset" style="max-width:210px;">
-          <option value="">☁ ${t(lang, 'proPresets')}</option>
+          <option value="">${t(lang, 'proPresets')}</option>
           ${PRO_SENSITIVITY_PRESETS.map((p) => `<option value="${p.id}">${p.name} (${p.tag})</option>`).join('')}
         </select>
       </div>
@@ -593,7 +847,7 @@ export class SettingsModalView {
             <div class="setting-row-title">${t(lang, 'enableGyroTest')}</div>
             <div class="setting-row-sub" id="gyro-live-readout">Checking sensor...</div>
           </div>
-          <button class="btn-secondary" id="gyro-enable-btn">${this.gyro.isRunning() ? 'ACTIVE ✓' : t(lang, 'enableGyroTest')}</button>
+          <button class="btn-secondary" id="gyro-enable-btn">${this.gyro.isRunning() ? 'ACTIVE' : t(lang, 'enableGyroTest')}</button>
         </div>
 
         <div class="setting-row">
@@ -779,6 +1033,151 @@ export class SettingsModalView {
     `;
   }
 
+  private renderPacksTab(s: AppSettings, lang: AppLanguage): string {
+    const summary = this.packStore.getSummary();
+    const busy = this.packStore.isDownloading();
+    const prog = this.activeDownload;
+    const usedMb = (summary.totalBytes / (1024 * 1024)).toFixed(1);
+    const mirror = this.packStore.getCustomMirror();
+    const starterAndBotsReady = summary.packInstalled['starter-weapons'] && summary.packInstalled['bot-agents'];
+
+    return `
+      <div class="section-bar">${lang === 'th' ? 'แพ็กโมเดล 3D และ Texture (openVaim Loader)' : '3D Model & Texture Packs (openVaim Loader)'}</div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ใช้งานโมเดล 3D จากแพ็กที่ดาวน์โหลด' : 'Use Downloaded 3D Asset Pack'}</div>
+          <div class="setting-row-sub">
+            ${
+              lang === 'th'
+                ? `ติดตั้งแล้ว: ปืน ${summary.installedWeapons.length}/11 กระบอก | มือ Agent ${summary.installedAgentArms.length}/6 ตัว | บอท ${summary.installedAgents.length}/11 ตัว (${usedMb} MB ในเครื่อง)`
+                : `Installed: ${summary.installedWeapons.length}/11 weapons | ${summary.installedAgentArms.length}/6 hands | ${summary.installedAgents.length}/11 bots (${usedMb} MB offline)`
+            }
+          </div>
+        </div>
+        <button class="val-choice ${s.basic.useAssetPack ? 'active' : ''}" id="pack-toggle-use">
+          <span class="val-diamond"></span>${s.basic.useAssetPack ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ตัวละครบอท 3D (Bot Agent Skin)' : '3D Bot Agent Skin'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'เลือกตัวละครที่ต้องการให้บอทใช้ (ต้องดาวน์โหลดแพ็กบอทก่อน)' : 'Select agent model for bots (requires Bot Agents Pack)'}</div>
+        </div>
+        <select class="val-select" id="pack-bot-skin" style="max-width:190px;">
+          <option value="random" ${s.basic.botAgentSkin === 'random' ? 'selected' : ''}>${lang === 'th' ? 'สุ่มทุกตัว (Random)' : 'Random Agents'}</option>
+          ${Object.values(OPENVAIM_AGENTS)
+            .map(
+              (ag) =>
+                `<option value="${ag.id}" ${s.basic.botAgentSkin === ag.id ? 'selected' : ''}>${ag.name}${
+                  summary.installedAgents.includes(ag.id) ? ' (OK)' : ''
+                }</option>`,
+            )
+            .join('')}
+        </select>
+      </div>
+
+      <div class="setting-row" style="flex-wrap:wrap;gap:8px;">
+        <div>
+          <div class="setting-row-title">${lang === 'th' ? 'ดาวน์โหลดด่วนในคลิกเดียว (แนะนำ)' : '1-Tap Quick Download (Recommended)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'โหลดแพ็กปืนหลัก 5 กระบอก + มือ Jett 1P + โมเดลบอท 11 ตัว (~15.0 MB) เก็บไว้เล่นออฟไลน์ได้ทันที' : 'Downloads Starter Weapons + Jett 1P Hands + 11 Bot Agents (~15.0 MB) cached offline'}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn-primary btn-ico" id="pack-dl-recommended" style="padding:7px 14px;font-size:12px;" ${busy ? 'disabled' : ''}>
+            ${
+              busy
+                ? lang === 'th'
+                  ? 'กำลังดาวน์โหลด...'
+                  : 'Downloading...'
+                : starterAndBotsReady
+                  ? `${ICONS.check}<span>${lang === 'th' ? 'ติดตั้งชุดแนะนำครบแล้ว' : 'Recommended Ready'}</span>`
+                  : `${ICONS.packDownload}<span>${lang === 'th' ? 'ดาวน์โหลดชุดแนะนำ (~15.0 MB)' : 'Download Recommended (~15.0 MB)'}</span>`
+            }
+          </button>
+          <button class="btn-secondary btn-ico" id="pack-import-local-btn" ${busy ? 'disabled' : ''}>
+            ${ICONS.folder}<span>${lang === 'th' ? 'นำเข้าไฟล์จากเครื่อง' : 'Import Local Files'}</span>
+          </button>
+          <input type="file" id="pack-local-file-input" multiple accept=".goodaimpack,.bin,.json,.png,.jpg,.jpeg" class="hidden" />
+        </div>
+      </div>
+
+      ${
+        prog
+          ? `
+        <div class="pack-progress-card">
+          <div class="pack-progress-head">
+            <span>${lang === 'th' ? 'กำลังดาวน์โหลด' : 'Downloading'}: <b>${prog.currentFile}</b> (${prog.fileIndex}/${prog.totalFiles})</span>
+            <span style="color:var(--val-cyan);font-weight:800;">${prog.percent}%</span>
+          </div>
+          <div class="pack-progress-track">
+            <div class="pack-progress-fill" style="width:${prog.percent}%"></div>
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      <div class="section-bar">${lang === 'th' ? 'เลือกดาวน์โหลดแยกตามแพ็ก (เก็บถาวรในเครื่อง)' : 'Available Model Packs (Cached Offline)'}</div>
+
+      <div class="pack-list">
+        ${ASSET_PACKS.map((pk) => {
+          const installed = summary.packInstalled[pk.id];
+          const mb = (pk.totalBytes / (1024 * 1024)).toFixed(1);
+          const isThisBusy = busy === pk.id;
+          return `
+            <div class="pack-card ${installed ? 'installed' : ''}">
+              <div style="flex:1;min-width:180px;">
+                <div class="pack-card-title">
+                  <span>${lang === 'th' ? pk.nameTh : pk.name}</span>
+                  <span class="pack-badge ${installed ? 'ok' : ''}">${
+                    installed
+                      ? lang === 'th'
+                        ? 'ติดตั้งแล้ว'
+                        : 'Installed'
+                      : `${mb} MB`
+                  }</span>
+                </div>
+                <div class="setting-row-sub">${lang === 'th' ? pk.descriptionTh : pk.description}</div>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button class="${installed ? 'btn-secondary' : 'btn-primary'} btn-ico" data-pack-dl="${pk.id}" style="padding:6px 12px;font-size:11.5px;" ${busy ? 'disabled' : ''}>
+                  ${
+                    isThisBusy
+                      ? `${prog?.percent ?? 0}%`
+                      : installed
+                        ? lang === 'th'
+                          ? 'ตรวจซ้ำ/อัปเดต'
+                          : 'Re-verify'
+                        : `${ICONS.packDownload}<span>${lang === 'th' ? `ดาวน์โหลด (${mb} MB)` : `Download (${mb} MB)`}</span>`
+                  }
+                </button>
+                ${
+                  installed
+                    ? `<button class="btn-ghost" data-pack-del="${pk.id}" ${busy ? 'disabled' : ''}>${lang === 'th' ? 'ลบ' : 'Remove'}</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="section-bar">${lang === 'th' ? 'แหล่งดาวน์โหลด & จัดการแคช' : 'Source Mirror & Storage'}</div>
+      <div class="setting-row" style="flex-wrap:wrap;gap:8px;">
+        <div style="flex:1;min-width:200px;">
+          <div class="setting-row-title">${lang === 'th' ? 'Custom Mirror URL (ไม่บังคับ)' : 'Custom Mirror URL (Optional)'}</div>
+          <div class="setting-row-sub">${lang === 'th' ? 'ค่าเริ่มต้นโหลดตรงจาก GitHub openVaim (unkwsr/open-aim) + jsDelivr อัตโนมัติ' : 'Defaults to public openVaim GitHub + jsDelivr CDN fallback'}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:220px;">
+          <input type="text" class="xh-code-input" id="pack-mirror-input" value="${mirror}" placeholder="https://raw.githubusercontent.com/unkwsr/open-aim/main/" />
+          <button class="btn-secondary" id="pack-mirror-save">${lang === 'th' ? 'บันทึก' : 'Save'}</button>
+          <button class="btn-ghost" id="pack-clear-all" ${summary.totalBytes === 0 || busy ? 'disabled' : ''}>${lang === 'th' ? 'ล้างแคช' : 'Clear Cache'}</button>
+        </div>
+      </div>
+    `;
+  }
+
   private drawCrosshairPreview(): void {
     const canvas = this.root.querySelector<HTMLCanvasElement>('#xh-preview-canvas');
     if (!canvas) return;
@@ -842,11 +1241,17 @@ export class SettingsModalView {
     const lang = this.store.get().basic.language;
 
     const backBtn = this.root.querySelector<HTMLButtonElement>('#set-back-btn');
-    if (backBtn) backBtn.onclick = () => this.close();
+    if (backBtn) {
+      backBtn.onclick = () => {
+        if (performance.now() - this.openedAt < 350) return;
+        this.close();
+      };
+    }
 
     const resetBtn = this.root.querySelector<HTMLButtonElement>('#set-reset-btn');
     if (resetBtn) {
       resetBtn.onclick = () => {
+        if (performance.now() - this.openedAt < 350) return;
         if (window.confirm(lang === 'th' ? 'คืนค่าการตั้งค่าทั้งหมดเป็นค่าเริ่มต้น?' : 'Reset all settings to default?')) {
           this.store.resetAll();
           this.render();
@@ -900,6 +1305,41 @@ export class SettingsModalView {
         this.render();
       };
     });
+    this.bindSlider('basic-fov', '°', (v) =>
+      this.store.update((s) => {
+        s.basic.fov = v;
+      }),
+    );
+    this.bindSlider('basic-vm-x', '', (v) =>
+      this.store.update((s) => {
+        s.basic.viewmodelOffsetX = v;
+      }),
+    );
+    this.bindSlider('basic-vm-z', '', (v) =>
+      this.store.update((s) => {
+        s.basic.viewmodelOffsetZ = v;
+      }),
+    );
+    this.bindSlider('basic-vm-y', '', (v) =>
+      this.store.update((s) => {
+        s.basic.viewmodelOffsetY = v;
+      }),
+    );
+    const vmResetBtn = this.root.querySelector<HTMLButtonElement>('#basic-vm-reset');
+    if (vmResetBtn) {
+      vmResetBtn.onclick = () => {
+        this.store.update((s) => {
+          s.basic.fov = 103;
+          s.basic.viewmodelOffsetX = 0;
+          s.basic.viewmodelOffsetY = 0;
+          s.basic.viewmodelOffsetZ = 0;
+        });
+        this.render();
+        this.callbacks.onToast(
+          lang === 'th' ? 'คืนค่า FOV 103° และตำแหน่งปืนมาตรฐานแล้ว' : 'Reset FOV to 103° & default weapon position',
+        );
+      };
+    }
     this.root.querySelectorAll<HTMLButtonElement>('[data-errgraph]').forEach((b) => {
       b.onclick = () => {
         this.store.update((s) => {
@@ -910,7 +1350,14 @@ export class SettingsModalView {
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-basic-toggle]').forEach((b) => {
       b.onclick = () => {
-        const key = b.dataset.basicToggle as 'preAimXray' | 'bulletTracers' | 'rotatingMinimap' | 'autoRestartOnDeath';
+        const key = b.dataset.basicToggle as
+          | 'preAimXray'
+          | 'bulletTracers'
+          | 'rotatingMinimap'
+          | 'autoRestartOnDeath'
+          | 'infiniteAmmo'
+          | 'recoilEnabled'
+          | 'playerInvincible';
         this.store.update((s) => {
           s.basic[key] = !s.basic[key];
         });
@@ -980,11 +1427,61 @@ export class SettingsModalView {
     this.root.querySelectorAll<HTMLButtonElement>('[data-av-fps]').forEach((b) => {
       b.onclick = () => {
         this.store.update((s) => {
-          s.audioVideo.fpsLimit = Number(b.dataset.avFps) as 30 | 60 | 90 | 120 | 0;
+          s.audioVideo.fpsLimit = Number(b.dataset.avFps) as FpsLimitOption;
         });
         this.render();
       };
     });
+    const autoDetect = this.root.querySelector<HTMLButtonElement>('#av-auto-detect');
+    if (autoDetect) {
+      autoDetect.onclick = () => {
+        const hw = detectHardwareProfile(this.callbacks.getWebGLContext?.() ?? null);
+        this.store.update((s) => {
+          s.audioVideo.quality = hw.recommendedQuality;
+          s.audioVideo.resolutionScale = hw.recommendedResolutionScale;
+          s.audioVideo.fpsLimit = hw.recommendedFpsLimit;
+        });
+        this.render();
+        const fpsTxt = hw.recommendedFpsLimit === 0 ? 'MAX' : `${hw.recommendedFpsLimit}`;
+        this.callbacks.onToast(
+          lang === 'th'
+            ? `${hw.tierLabel}: ${hw.recommendedQuality.toUpperCase()} • ${Math.round(hw.recommendedResolutionScale * 100)}% • ${fpsTxt} FPS`
+            : `${hw.tierLabel}: ${hw.recommendedQuality.toUpperCase()} • ${Math.round(hw.recommendedResolutionScale * 100)}% • ${fpsTxt} FPS`,
+        );
+      };
+    }
+    const showFpsBtn = this.root.querySelector<HTMLButtonElement>('#av-toggle-showfps');
+    if (showFpsBtn) {
+      showFpsBtn.onclick = () => {
+        this.store.update((s) => {
+          s.basic.showFps = !s.basic.showFps;
+        });
+        this.render();
+      };
+    }
+    const sustainedBtn = this.root.querySelector<HTMLButtonElement>('#av-toggle-sustained');
+    if (sustainedBtn) {
+      sustainedBtn.onclick = () => {
+        this.store.update((s) => {
+          s.audioVideo.sustainedPerformance = !s.audioVideo.sustainedPerformance;
+        });
+        this.render();
+      };
+    }
+    this.root.querySelectorAll<HTMLButtonElement>('[data-av-haptics]').forEach((b) => {
+      b.onclick = () => {
+        const mode = b.dataset.avHaptics as HapticsMode;
+        this.store.update((s) => {
+          s.audioVideo.haptics = mode;
+        });
+        this.render();
+        if (mode !== 'off') this.callbacks.onTestHaptic?.();
+      };
+    });
+    const testHaptic = this.root.querySelector<HTMLButtonElement>('#av-test-haptic');
+    if (testHaptic) {
+      testHaptic.onclick = () => this.callbacks.onTestHaptic?.();
+    }
     this.root.querySelectorAll<HTMLButtonElement>('[data-av-hitsnd]').forEach((b) => {
       b.onclick = () => {
         this.store.update((s) => {
@@ -993,7 +1490,14 @@ export class SettingsModalView {
         this.render();
       };
     });
-    this.bindSlider('av-res', '%', (v) => this.store.update((s) => (s.audioVideo.resolutionScale = v / 100)));
+    this.bindSlider('av-res', '%', (v) => {
+      this.store.update((s) => (s.audioVideo.resolutionScale = v / 100));
+      requestAnimationFrame(() => {
+        const info = this.callbacks.getRenderInfo?.();
+        const el = this.root.querySelector<HTMLElement>('#av-live-res-readout b');
+        if (info && el) el.textContent = `${info.widthPx}×${info.heightPx}px`;
+      });
+    });
     this.bindSlider('av-master', '%', (v) => this.store.update((s) => (s.audioVideo.masterVolume = v / 100)));
     this.bindSlider('av-sfx', '%', (v) => this.store.update((s) => (s.audioVideo.sfxVolume = v / 100)));
     this.bindSlider('av-hit', '%', (v) => this.store.update((s) => (s.audioVideo.hitVolume = v / 100)));
@@ -1001,10 +1505,46 @@ export class SettingsModalView {
     // Agents bindings
     this.root.querySelectorAll<HTMLButtonElement>('[data-agent]').forEach((b) => {
       b.onclick = () => {
+        const agId = b.dataset.agent as PlayableAgentId;
         this.store.update((s) => {
-          s.basic.selectedAgent = b.dataset.agent as AppSettings['basic']['selectedAgent'];
+          s.basic.selectedAgent = agId;
         });
         this.render();
+        if (this.store.get().basic.useAssetPack && !this.packStore.hasAgentArms(agId)) {
+          this.callbacks.onToast(
+            lang === 'th'
+              ? `เลือก ${OPENVAIM_PLAYER_ARMS[agId].name} แล้ว — กด "โหลดมือ 3D" เพื่อแสดงมือจริง`
+              : `Selected ${OPENVAIM_PLAYER_ARMS[agId].name} — tap "3D Hands" to load custom hands`,
+          );
+        }
+      };
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-dl-agent-arms]').forEach((b) => {
+      b.onclick = async () => {
+        const agId = b.dataset.dlAgentArms as PlayableAgentId;
+        try {
+          await this.packStore.downloadAgentArms(agId, (p) => {
+            this.activeDownload = p;
+            this.render();
+          });
+          this.activeDownload = null;
+          this.store.update((s) => {
+            s.basic.selectedAgent = agId;
+            s.basic.useAssetPack = true;
+          });
+          this.render();
+          this.callbacks.onToast(
+            lang === 'th'
+              ? `ติดตั้งมือ 3D ของ ${OPENVAIM_PLAYER_ARMS[agId].name} สำเร็จ!`
+              : `${OPENVAIM_PLAYER_ARMS[agId].name} 1P 3D Hands installed!`,
+          );
+        } catch (err) {
+          this.activeDownload = null;
+          this.render();
+          this.callbacks.onToast(
+            `${lang === 'th' ? 'ดาวน์โหลดไม่สำเร็จ' : 'Download failed'}: ${err instanceof Error ? err.message : 'Error'}`,
+          );
+        }
       };
     });
 
@@ -1306,6 +1846,117 @@ export class SettingsModalView {
       this.store.update((s) => (s.crosshair.sniper.centerDotOpacity = v / 100));
       this.drawCrosshairPreview();
     });
+
+    // 3D Model Packs tab bindings
+    const packToggle = this.root.querySelector<HTMLButtonElement>('#pack-toggle-use');
+    if (packToggle) {
+      packToggle.onclick = () => {
+        this.store.update((s) => (s.basic.useAssetPack = !s.basic.useAssetPack));
+        this.render();
+      };
+    }
+
+    const botSkinSel = this.root.querySelector<HTMLSelectElement>('#pack-bot-skin');
+    if (botSkinSel) {
+      botSkinSel.onchange = () => {
+        this.store.update((s) => {
+          s.basic.botAgentSkin = botSkinSel.value as AppSettings['basic']['botAgentSkin'];
+        });
+      };
+    }
+
+    const runDownload = async (packIds: AssetPackId[]) => {
+      try {
+        for (const pid of packIds) {
+          await this.packStore.downloadPack(pid, (p) => {
+            this.activeDownload = p;
+            this.render();
+          });
+        }
+        this.activeDownload = null;
+        this.store.update((s) => {
+          s.basic.useAssetPack = true;
+        });
+        this.render();
+        this.callbacks.onToast(
+          lang === 'th' ? 'ดาวน์โหลดแพ็กโมเดล 3D สำเร็จ! พร้อมใช้งานทันที' : '3D Model Pack downloaded & ready!',
+        );
+      } catch (err) {
+        this.activeDownload = null;
+        this.render();
+        this.callbacks.onToast(
+          `${lang === 'th' ? 'ดาวน์โหลดไม่สำเร็จ' : 'Download failed'}: ${err instanceof Error ? err.message : 'Error'}`,
+        );
+      }
+    };
+
+    const recBtn = this.root.querySelector<HTMLButtonElement>('#pack-dl-recommended');
+    if (recBtn) {
+      recBtn.onclick = () => {
+        void runDownload(['starter-weapons', 'bot-agents']);
+      };
+    }
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pack-dl]').forEach((b) => {
+      b.onclick = () => {
+        const pid = b.dataset.packDl as AssetPackId;
+        void runDownload([pid]);
+      };
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pack-del]').forEach((b) => {
+      b.onclick = async () => {
+        const pid = b.dataset.packDel as AssetPackId;
+        await this.packStore.deletePack(pid);
+        this.render();
+        this.callbacks.onToast(lang === 'th' ? 'ลบแพ็กเรียบร้อย' : 'Pack removed');
+      };
+    });
+
+    const localBtn = this.root.querySelector<HTMLButtonElement>('#pack-import-local-btn');
+    const localInput = this.root.querySelector<HTMLInputElement>('#pack-local-file-input');
+    if (localBtn && localInput) {
+      localBtn.onclick = () => localInput.click();
+      localInput.onchange = async () => {
+        if (!localInput.files || localInput.files.length === 0) return;
+        try {
+          const res = await this.packStore.importLocalFiles(localInput.files);
+          this.store.update((s) => {
+            s.basic.useAssetPack = true;
+          });
+          this.render();
+          this.callbacks.onToast(
+            lang === 'th'
+              ? `นำเข้าสำเร็จ ${res.imported} ไฟล์${res.skipped > 0 ? ` (ข้าม ${res.skipped})` : ''}`
+              : `Imported ${res.imported} file(s)${res.skipped > 0 ? ` (skipped ${res.skipped})` : ''}`,
+          );
+        } catch (err) {
+          this.callbacks.onToast(
+            `${lang === 'th' ? 'นำเข้าไฟล์ไม่สำเร็จ' : 'Import failed'}: ${err instanceof Error ? err.message : 'Error'}`,
+          );
+        } finally {
+          localInput.value = '';
+        }
+      };
+    }
+
+    const mirrorSave = this.root.querySelector<HTMLButtonElement>('#pack-mirror-save');
+    const mirrorInput = this.root.querySelector<HTMLInputElement>('#pack-mirror-input');
+    if (mirrorSave && mirrorInput) {
+      mirrorSave.onclick = () => {
+        this.packStore.setCustomMirror(mirrorInput.value);
+        this.callbacks.onToast(lang === 'th' ? 'บันทึก Mirror URL แล้ว' : 'Mirror URL saved');
+      };
+    }
+
+    const clearAll = this.root.querySelector<HTMLButtonElement>('#pack-clear-all');
+    if (clearAll) {
+      clearAll.onclick = async () => {
+        await this.packStore.clearAll();
+        this.render();
+        this.callbacks.onToast(lang === 'th' ? 'ล้างแคชแพ็กโมเดลทั้งหมดแล้ว' : 'Cleared all cached packs');
+      };
+    }
   }
 
   private bindSlider(id: string, suffix: string, onChange: (val: number) => void): void {

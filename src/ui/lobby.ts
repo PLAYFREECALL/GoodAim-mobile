@@ -1,14 +1,15 @@
-import { ENEMY_RANKS, RANK_ORDER } from '@sim/rulesets/drills';
+import { ENEMY_RANKS, RANK_ORDER, REACTION_WINDOW_BY_RANK } from '@sim/rulesets/drills';
 import { PLAYABLE_WEAPONS, WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { RoundConfigOverride } from '@sim/round';
 import type { EnemyRank, ScenarioEntry, TrainingCategory, WeaponId } from '@sim/types';
 import type { SettingsStore } from '@state/settings';
 import { t } from './i18n';
+import { ICONS } from './icons';
 
 export interface LobbyCallbacks {
   onStartScenario: (entry: ScenarioEntry, override: RoundConfigOverride) => void;
   onStartPlaylist: (playlistId: string) => void;
-  onOpenSettings: (initialTab?: 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair') => void;
+  onOpenSettings: (initialTab?: 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair' | 'packs') => void;
   onOpenHudEditor: () => void;
   onImportScenarioJson: (jsonText: string) => void;
 }
@@ -26,6 +27,7 @@ export class LobbyView {
   private killGoal = 0; // 0 = unlimited, 50, 100
   private botArmor: 0 | 25 | 50 = 0;
   private botMoving = false;
+  private playerMovable = false;
   private rank: EnemyRank = 'off';
   private weapon: WeaponId = 'vandal';
   private headshotsOnly = false;
@@ -81,7 +83,41 @@ export class LobbyView {
     this.killGoal = sel.scene.doc.rules.targetKillGoal ?? 0;
     this.botArmor = sel.scene.doc.rules.botArmor ?? 0;
     this.botMoving = Boolean(sel.scene.doc.rules.botMoving);
+    this.playerMovable = Boolean(sel.scene.doc.rules.playerMovable);
     this.headshotsOnly = Boolean(sel.scene.doc.rules.headshotsOnly);
+  }
+
+  private getModeRuleNote(entry: ScenarioEntry, lang: 'th' | 'en'): string {
+    const rules = entry.scene.doc.rules;
+    const isMovable = entry.item.configurablePractice ? this.playerMovable : rules.playerMovable;
+    if (rules.reactionMode) {
+      return lang === 'th'
+        ? 'เงื่อนไข: ล็อกจุดยืน ดักมุมยิงทันทีเมื่อบอทโผล่ (ห้ามยิงก่อน)'
+        : 'Rule: Fixed angle. Fire immediately on peek (no false starts).';
+    }
+    if (rules.requiredHitsToKill && rules.requiredHitsToKill > 1) {
+      return lang === 'th'
+        ? `เงื่อนไข: ล็อกการเดิน ฝึกยิงโดนครบ ${rules.requiredHitsToKill} นัดต่อตัวเพื่อคุมแรงดีด`
+        : `Rule: Stationary. Land exactly ${rules.requiredHitsToKill} valid hits per bot.`;
+    }
+    if (rules.scoring === 'tracking') {
+      return lang === 'th'
+        ? 'เงื่อนไข: ล็อกจุดยืน ลากเป้าเกาะบอท ADAD ต่อเนื่อง'
+        : 'Rule: Stationary. Track the ADAD target continuously.';
+    }
+    if (rules.antiFlash) {
+      return lang === 'th'
+        ? 'เงื่อนไข: เดินและหันหนีแฟลช >= 120° ก่อนแฟลชแตก แล้วสะบัดกลับยิง'
+        : 'Rule: Move & turn >= 120° before flash pops, then re-peek.';
+    }
+    if (!isMovable) {
+      return lang === 'th'
+        ? 'เงื่อนไข: โฟกัส Aim ล้วน (ซ่อนปุ่มเดินเพื่อให้พื้นที่เล็งเต็มจอ)'
+        : 'Rule: Aim-only lock (movement controls hidden for focus).';
+    }
+    return lang === 'th'
+      ? 'เงื่อนไข: เดิน + หยุด Counter-Strafe ใน Deadzone เพื่อยิงแม่น 100% (+50 โบนัส)'
+      : 'Rule: Move & counter-strafe into Deadzone for 100% accuracy (+50 bonus).';
   }
 
   render(): void {
@@ -101,33 +137,38 @@ export class LobbyView {
     this.root.innerHTML = `
       <div class="lobby-topbar">
         <div class="brand-cluster">
-          <div class="brand-badge">V</div>
+          <div class="brand-badge">${ICONS.logoEmblem}</div>
           <div>
             <div class="brand-title">GoodAim Valm</div>
             <div class="brand-sub">${t(lang, 'appSubtitle')}</div>
           </div>
         </div>
         <div class="lobby-actions">
-          <button class="btn-secondary" data-act="playlist">${t(lang, 'playlistWarmup')}</button>
-          <button class="btn-secondary" data-act="import">${t(lang, 'importJson')}</button>
-          <button class="btn-secondary" data-act="hud">${t(lang, 'hudLayoutBtn')}</button>
-          <button class="btn-secondary" data-act="crosshair">${t(lang, 'setCrosshair')}</button>
-          <button class="btn-secondary" data-act="sensitivity">${t(lang, 'setSensitivity')}</button>
-          <button class="btn-primary" data-act="settings" style="padding:7px 14px;font-size:12px;">${t(lang, 'settings')}</button>
+          <button class="btn-secondary btn-ico" data-act="benchmark">${ICONS.benchmark}<span>${lang === 'th' ? 'วัดระดับ' : 'Benchmark'}</span></button>
+          <button class="btn-secondary btn-ico btn-teal" data-act="packs">${ICONS.packDownload}<span>${t(lang, 'packsBtn')}</span></button>
+          <button class="btn-secondary btn-ico" data-act="hud">${ICONS.hudGrid}<span>${lang === 'th' ? 'เลย์เอาต์' : 'HUD'}</span></button>
+          <button class="btn-secondary btn-ico" data-act="crosshair">${ICONS.crosshair}<span>${t(lang, 'setCrosshair')}</span></button>
+          <button class="btn-primary btn-ico" data-act="settings">${ICONS.settings}<span>${t(lang, 'settings')}</span></button>
           <input type="file" id="openvaim-file-input" accept=".json" class="hidden" />
         </div>
       </div>
 
       <div class="lobby-body">
         <nav class="lobby-tabs" aria-label="Training Modes">
-          ${tabs
-            .map(
-              (tb) => `
-            <button class="lobby-tab ${tb.id === this.activeCategory ? 'active' : ''}" data-cat="${tb.id}">
-              ${tb.label}
-            </button>`,
-            )
-            .join('')}
+          <div class="lobby-tabs-main">
+            ${tabs
+              .map(
+                (tb) => `
+              <button class="lobby-tab ${tb.id === this.activeCategory ? 'active' : ''}" data-cat="${tb.id}">
+                ${tb.label}
+              </button>`,
+              )
+              .join('')}
+          </div>
+          <div class="lobby-tabs-footer">
+            <button class="rail-util-btn" data-act="playlist">${ICONS.playlist}<span>${lang === 'th' ? 'Playlist ซ้อม' : 'Warmup'}</span></button>
+            <button class="rail-util-btn" data-act="import">${ICONS.importFile}<span>${lang === 'th' ? 'นำเข้า JSON' : 'Import JSON'}</span></button>
+          </div>
         </nav>
 
         <section class="lobby-cards" aria-label="Scenario List">
@@ -135,24 +176,43 @@ export class LobbyView {
             .map((entry) => {
               const isSel = entry.item.id === selected.item.id;
               const best = this.store.getBestScore(entry.item.id, entry.item.defaultRank);
+              const baseStats = this.store.getBaselineStats(entry.item.id, entry.item.defaultRank);
+              const lastRun = baseStats.recent.length > 0 ? baseStats.recent[baseStats.recent.length - 1] : null;
               const title = lang === 'th' ? entry.item.nameTh : entry.item.name;
               const desc = lang === 'th' ? entry.item.descriptionTh : entry.item.description;
-              const dur = entry.scene.doc.rules.duration;
+              const rules = entry.scene.doc.rules;
+              const dur = rules.duration;
+              const movable = entry.item.configurablePractice && isSel ? this.playerMovable : rules.playerMovable;
+              const scoreLabel = rules.reactionMode
+                ? baseStats.bestReactionMs > 0
+                  ? `${lang === 'th' ? 'เร็วสุด' : 'Best'}: ${baseStats.bestReactionMs}ms`
+                  : t(lang, 'noRecord')
+                : `${t(lang, 'bestScore')}: ${best > 0 ? best.toLocaleString() : t(lang, 'noRecord')}`;
               return `
                 <article class="drill-card ${isSel ? 'active' : ''}" data-scenario="${entry.item.id}">
                   <div class="drill-card-head">
-                    <div class="drill-card-title">${title}</div>
-                    <div class="drill-card-score">
-                      ${t(lang, 'bestScore')}: ${best > 0 ? best.toLocaleString() : t(lang, 'noRecord')}
+                    <div class="drill-card-title">
+                      <span>${title}</span>
+                      ${
+                        lastRun
+                          ? `<span class="rank-chip" style="border-color:${ENEMY_RANKS[lastRun.grade].color};color:${ENEMY_RANKS[lastRun.grade].color};">${ENEMY_RANKS[lastRun.grade].label.toUpperCase()}</span>`
+                          : ''
+                      }
                     </div>
+                    <div class="drill-card-score">${scoreLabel}</div>
                   </div>
                   <div class="drill-card-desc">${desc}</div>
                   <div class="drill-tags">
-                    <span class="drill-tag accent">${entry.item.mapId}</span>
-                    <span class="drill-tag">${dur > 0 ? `${dur}s` : t(lang, 'unlimited')}</span>
-                    <span class="drill-tag">${WEAPON_SPECS[entry.scene.doc.rules.weapon].name}</span>
-                    ${entry.scene.doc.rules.antiFlash ? '<span class="drill-tag accent">ANTI-FLASH</span>' : ''}
-                    ${entry.scene.doc.rules.scoring === 'tracking' ? '<span class="drill-tag accent">TRACKING</span>' : ''}
+                    <span class="drill-tag ${movable ? 'mode-move' : 'mode-lock'}">${movable ? ICONS.moveArrows : ICONS.aimLock}<span>${movable ? (lang === 'th' ? 'เดิน + เล็ง' : 'MOVE + AIM') : (lang === 'th' ? 'AIM LOCK' : 'AIM LOCK')}</span></span>
+                    <span class="drill-tag">${entry.item.mapId}</span>
+                    <span class="drill-tag">${rules.reactionMode ? `${rules.reactionTrials ?? 15} ${lang === 'th' ? 'รอบ' : 'trials'}` : dur > 0 ? `${dur}s` : t(lang, 'unlimited')}</span>
+                    <span class="drill-tag">${WEAPON_SPECS[rules.weapon].name}</span>
+                    ${rules.reactionMode ? '<span class="drill-tag accent">REACTION</span>' : ''}
+                    ${rules.requiredHitsToKill && rules.requiredHitsToKill > 1 ? `<span class="drill-tag accent">${rules.requiredHitsToKill}-SHOT</span>` : ''}
+                    ${entry.item.subMode === 'micro' ? '<span class="drill-tag accent">MICRO</span>' : ''}
+                    ${entry.item.subMode === 'benchmark' ? '<span class="drill-tag accent">BENCHMARK</span>' : ''}
+                    ${rules.antiFlash ? '<span class="drill-tag accent">ANTI-FLASH</span>' : ''}
+                    ${rules.scoring === 'tracking' ? '<span class="drill-tag accent">TRACKING</span>' : ''}
                   </div>
                 </article>`;
             })
@@ -161,6 +221,8 @@ export class LobbyView {
 
         <aside class="lobby-config" aria-label="Training Configuration">
           <div class="config-heading">${t(lang, 'trainingSettings')}</div>
+          <div class="lobby-config-scroll">
+          <div class="mode-rule-note">${this.getModeRuleNote(selected, lang)}</div>
 
           ${
             selected.item.configurablePractice
@@ -200,21 +262,60 @@ export class LobbyView {
                 <button class="seg-btn ${!this.botMoving ? 'active' : ''}" data-move="0">${t(lang, 'static')}</button>
               </div>
             </div>
+
+            <div class="config-row">
+              <div class="config-label"><span>${lang === 'th' ? 'การเคลื่อนที่ผู้เล่น' : 'Player Movement'}</span></div>
+              <div class="seg-group">
+                <button class="seg-btn ${!this.playerMovable ? 'active' : ''}" data-pmove="0">${lang === 'th' ? 'ล็อกจุดยืน' : 'Fixed'}</button>
+                <button class="seg-btn ${this.playerMovable ? 'active' : ''}" data-pmove="1">${lang === 'th' ? 'เดินอิสระ' : 'Free'}</button>
+              </div>
+            </div>
           `
               : ''
           }
 
-          <div class="config-row">
-            <div class="config-label">
-              <span>${t(lang, 'enemyRank')}</span>
-              <span style="color:${ENEMY_RANKS[this.rank].color}">${lang === 'th' ? ENEMY_RANKS[this.rank].labelTh : ENEMY_RANKS[this.rank].label}</span>
+          ${
+            selected.scene.doc.rules.reactionMode
+              ? `
+            <div class="config-row">
+              <div class="config-label">
+                <span>${lang === 'th' ? 'ระดับความไว (5 Tiers)' : 'Reaction Tier (5 Modes)'}</span>
+                <span style="color:${ENEMY_RANKS[this.rank].color}">${Math.round((REACTION_WINDOW_BY_RANK[this.rank] ?? 0.55) * 1000)}ms</span>
+              </div>
+              <div class="seg-group">
+                ${(
+                  [
+                    ['iron', '750'],
+                    ['silver', '550'],
+                    ['gold', '400'],
+                    ['diamond', '300'],
+                    ['radiant', '230'],
+                  ] as [EnemyRank, string][]
+                )
+                  .map(
+                    ([rk, msLbl]) => `
+                  <button class="seg-btn ${this.rank === rk ? 'active' : ''}" data-react-rank="${rk}">
+                    ${msLbl}
+                  </button>`,
+                  )
+                  .join('')}
+              </div>
             </div>
-            <select class="val-select" id="lobby-rank-select">
-              ${RANK_ORDER.map(
-                (rk) => `<option value="${rk}" ${rk === this.rank ? 'selected' : ''}>${lang === 'th' ? ENEMY_RANKS[rk].labelTh : ENEMY_RANKS[rk].label}</option>`,
-              ).join('')}
-            </select>
-          </div>
+          `
+              : `
+            <div class="config-row">
+              <div class="config-label">
+                <span>${t(lang, 'enemyRank')}</span>
+                <span style="color:${ENEMY_RANKS[this.rank].color}">${lang === 'th' ? ENEMY_RANKS[this.rank].labelTh : ENEMY_RANKS[this.rank].label}</span>
+              </div>
+              <select class="val-select" id="lobby-rank-select">
+                ${RANK_ORDER.map(
+                  (rk) => `<option value="${rk}" ${rk === this.rank ? 'selected' : ''}>${lang === 'th' ? ENEMY_RANKS[rk].labelTh : ENEMY_RANKS[rk].label}</option>`,
+                ).join('')}
+              </select>
+            </div>
+          `
+          }
 
           <div class="config-row">
             <div class="config-label"><span>${t(lang, 'weapon')}</span></div>
@@ -225,19 +326,32 @@ export class LobbyView {
             </select>
           </div>
 
-          <div class="config-row">
+          <div class="config-row config-checks">
             <button class="val-choice ${this.headshotsOnly ? 'active' : ''}" id="lobby-hs-toggle">
               <span class="val-diamond"></span>
               <span>${t(lang, 'headshotsOnly')}</span>
             </button>
+            <button class="val-choice ${settings.basic.infiniteAmmo ? 'active' : ''}" id="lobby-inf-ammo">
+              <span class="val-diamond"></span>
+              <span>${lang === 'th' ? 'กระสุนไม่จำกัด' : 'Infinite Ammo'}</span>
+            </button>
+            <button class="val-choice ${settings.basic.recoilEnabled ? 'active' : ''}" id="lobby-recoil">
+              <span class="val-diamond"></span>
+              <span>${lang === 'th' ? 'แรงดีดปืน' : 'Recoil'}</span>
+            </button>
+            <button class="val-choice ${settings.basic.playerInvincible ? 'active' : ''}" id="lobby-god">
+              <span class="val-diamond"></span>
+              <span>${lang === 'th' ? 'อมตะ' : 'No Death'}</span>
+            </button>
+          </div>
           </div>
 
           <div class="start-wrap">
-            <div style="font-size:10.5px;color:var(--text-muted);display:flex;justify-content:space-between;">
-              <span>Touch: ${settings.sensitivity.touch.overallPercent}% (${settings.sensitivity.touch.rotationMode})</span>
-              <span>Gyro: ${settings.sensitivity.gyro.mode.toUpperCase()} ${settings.sensitivity.gyro.overallPercent}%</span>
+            <div class="sens-summary-line">
+              <span>TOUCH ${settings.sensitivity.touch.overallPercent}%</span>
+              <span>GYRO ${settings.sensitivity.gyro.mode.toUpperCase()} ${settings.sensitivity.gyro.overallPercent}%</span>
             </div>
-            <button class="btn-primary" id="lobby-start-btn">${t(lang, 'startTraining')}</button>
+            <button class="btn-primary start-cta" id="lobby-start-btn">${t(lang, 'startTraining')}</button>
           </div>
         </aside>
       </div>
@@ -289,6 +403,18 @@ export class LobbyView {
         this.render();
       };
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pmove]').forEach((btn) => {
+      btn.onclick = () => {
+        this.playerMovable = btn.dataset.pmove === '1';
+        this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-react-rank]').forEach((btn) => {
+      btn.onclick = () => {
+        this.rank = btn.dataset.reactRank as EnemyRank;
+        this.render();
+      };
+    });
 
     const rankSel = this.root.querySelector<HTMLSelectElement>('#lobby-rank-select');
     if (rankSel) {
@@ -305,24 +431,38 @@ export class LobbyView {
       };
     }
 
-    const hsBtn = this.root.querySelector<HTMLButtonElement>('#lobby-hs-toggle');
-    if (hsBtn) {
-      hsBtn.onclick = () => {
-        this.headshotsOnly = !this.headshotsOnly;
-        this.render();
-      };
-    }
+    this.root.querySelector<HTMLButtonElement>('#lobby-hs-toggle')?.addEventListener('click', () => {
+      this.headshotsOnly = !this.headshotsOnly;
+      this.render();
+    });
+    this.root.querySelector<HTMLButtonElement>('#lobby-inf-ammo')?.addEventListener('click', () => {
+      this.store.update((s) => (s.basic.infiniteAmmo = !s.basic.infiniteAmmo));
+      this.render();
+    });
+    this.root.querySelector<HTMLButtonElement>('#lobby-recoil')?.addEventListener('click', () => {
+      this.store.update((s) => (s.basic.recoilEnabled = !s.basic.recoilEnabled));
+      this.render();
+    });
+    this.root.querySelector<HTMLButtonElement>('#lobby-god')?.addEventListener('click', () => {
+      this.store.update((s) => (s.basic.playerInvincible = !s.basic.playerInvincible));
+      this.render();
+    });
 
     const startBtn = this.root.querySelector<HTMLButtonElement>('#lobby-start-btn');
     if (startBtn) {
       startBtn.onclick = () => {
+        const basic = this.store.get().basic;
         this.callbacks.onStartScenario(selected, {
           rank: this.rank,
           weapon: this.weapon,
           targetKillGoal: this.killGoal,
           botArmor: this.botArmor,
           botMoving: this.botMoving,
+          playerMovable: selected.item.configurablePractice ? this.playerMovable : selected.scene.doc.rules.playerMovable,
           headshotsOnly: this.headshotsOnly,
+          infiniteAmmo: basic.infiniteAmmo,
+          recoilEnabled: basic.recoilEnabled,
+          playerInvincible: basic.playerInvincible,
         });
       };
     }
@@ -332,10 +472,11 @@ export class LobbyView {
       btn.onclick = () => {
         const act = btn.dataset.act;
         if (act === 'settings') this.callbacks.onOpenSettings('basic');
-        else if (act === 'sensitivity') this.callbacks.onOpenSettings('sensitivity');
         else if (act === 'crosshair') this.callbacks.onOpenSettings('crosshair');
+        else if (act === 'packs') this.callbacks.onOpenSettings('packs');
         else if (act === 'hud') this.callbacks.onOpenHudEditor();
         else if (act === 'playlist') this.callbacks.onStartPlaylist('warmup-daily');
+        else if (act === 'benchmark') this.callbacks.onStartPlaylist('baseline-benchmark');
         else if (act === 'import') fileInput?.click();
       };
     });

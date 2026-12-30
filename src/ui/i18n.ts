@@ -33,6 +33,8 @@ const DICT = {
     setAgents: 'ตัวละคร',
     setSensitivity: 'ความไว (Sens)',
     setCrosshair: 'เป้าเล็ง',
+    setPacks: 'แพ็กโมเดล 3D',
+    packsBtn: 'แพ็ก 3D',
     back: 'กลับ',
     resetDefault: 'คืนค่าเริ่มต้น',
     // Sensitivity
@@ -116,6 +118,8 @@ const DICT = {
     setAgents: 'Agents',
     setSensitivity: 'Sensitivity',
     setCrosshair: 'Crosshair',
+    setPacks: '3D Model Packs',
+    packsBtn: '3D Packs',
     back: 'Back',
     resetDefault: 'Reset Default',
     touchTab: 'Touch Screen',

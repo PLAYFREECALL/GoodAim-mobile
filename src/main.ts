@@ -5,13 +5,17 @@ import { ScreenOrientation } from '@capacitor/screen-orientation';
 import { StatusBar } from '@capacitor/status-bar';
 import { renderCrosshair } from '@crosshair/renderer';
 import { UnifiedInputController } from '@input/controller';
+import { HapticsEngine } from '@input/haptics';
+import { nativeDevice } from '@input/nativeDevice';
 import { SoundEngine } from '@render/audio';
 import { Engine3D } from '@render/engine3d';
 import { BUILTIN_SCENARIOS } from '@scenarios/builtin';
 import { parseOpenVaimScenarioJson } from '@scenarios/importer';
 import { DrillRoundEngine, type RoundConfigOverride } from '@sim/round';
+import { computeBenchmarkGrade } from '@sim/rulesets/drills';
 import { WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { ScenarioEntry } from '@sim/types';
+import { AssetPackStore } from '@state/assetPackStore';
 import { SettingsStore, type PlaylistItem } from '@state/settings';
 import { HudEditorView } from '@ui/hudEditor';
 import { InGameHudView } from '@ui/ingameHud';
@@ -22,7 +26,12 @@ import { SettingsModalView } from '@ui/settingsModal';
 async function initNativeMobileChrome(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await ScreenOrientation.lock({ orientation: 'landscape' });
+    // Note: Do NOT call ScreenOrientation.lock({ orientation: 'landscape' }) on Android,
+    // because @capacitor/screen-orientation maps 'landscape' to SCREEN_ORIENTATION_LANDSCAPE
+    // (single side only), overriding AndroidManifest's sensorLandscape and blocking 180° auto-rotation!
+    if (Capacitor.getPlatform() !== 'android') {
+      await ScreenOrientation.lock({ orientation: 'landscape' });
+    }
     await StatusBar.hide();
   } catch {
     // Best-effort on native Android/iOS
@@ -31,15 +40,18 @@ async function initNativeMobileChrome(): Promise<void> {
 
 class GoodAimApp {
   private store = new SettingsStore();
+  private packStore = new AssetPackStore();
   private scenarios: ScenarioEntry[] = [...BUILTIN_SCENARIOS];
 
   private gameCanvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   private crosshairCanvas = document.getElementById('crosshair-canvas') as HTMLCanvasElement;
   private flashOverlay = document.getElementById('flash-overlay') as HTMLDivElement;
+  private damageOverlay = document.getElementById('damage-overlay') as HTMLDivElement;
   private toastRoot = document.getElementById('toast-root') as HTMLDivElement;
 
-  private engine3d = new Engine3D(this.gameCanvas);
+  private engine3d = new Engine3D(this.gameCanvas, this.packStore);
   private sound = new SoundEngine(() => this.store.get().audioVideo);
+  private haptics = new HapticsEngine(() => this.store.get().audioVideo.haptics);
   private input: UnifiedInputController;
 
   private lobbyView: LobbyView;
@@ -57,6 +69,7 @@ class GoodAimApp {
   private hitMarkerHeadshot = false;
   private lastFrameTime = performance.now();
   private fpsSmoothed = 60;
+  private frameTimeSmoothedMs = 16.67;
   private returnToRoundAfterOverlay = false;
 
   constructor() {
@@ -93,9 +106,10 @@ class GoodAimApp {
       document.getElementById('settings-root')!,
       this.store,
       this.input.gyro,
+      this.packStore,
       {
         onClose: () => {
-          this.engine3d.applySettings(this.store.get());
+          this.applyRuntimeSettings(this.store.get());
           if (this.returnToRoundAfterOverlay && this.activeRound) {
             this.activeRound.paused = false;
             this.hudView.renderLayout();
@@ -107,8 +121,18 @@ class GoodAimApp {
           this.hudEditorView.open();
         },
         onToast: (msg) => this.toast(msg),
+        getRenderInfo: () => this.engine3d.getRenderResolutionInfo(),
+        getWebGLContext: () => this.engine3d.getWebGLContext(),
+        onTestHaptic: () => this.haptics.headshot(),
       },
     );
+
+    this.packStore.subscribe(() => {
+      this.engine3d.invalidateAssetPackCache();
+    });
+    void this.packStore.init().then(() => {
+      this.applyRuntimeSettings(this.store.get());
+    });
 
     this.hudEditorView = new HudEditorView(
       document.getElementById('hud-editor-root')!,
@@ -147,7 +171,10 @@ class GoodAimApp {
           this.activeRound?.cycleScope();
         },
         onReload: () => {
-          if (this.activeRound?.reload()) this.sound.playReload();
+          if (this.activeRound?.reload()) {
+            this.sound.playReload();
+            this.haptics.reload();
+          }
         },
         onRequestPointerLock: () => {
           this.sound.unlock();
@@ -155,6 +182,7 @@ class GoodAimApp {
             void this.gameCanvas.requestPointerLock();
           }
         },
+        onHapticTap: () => this.haptics.tap(),
       },
     );
 
@@ -165,22 +193,39 @@ class GoodAimApp {
         onPlayAgain: () => this.startRound(this.lastScenario, this.lastOverride),
         onBackLobby: () => this.exitToLobby(),
         onNextPlaylistItem: () => this.advancePlaylist(),
+        onToast: (msg) => this.toast(msg),
       },
     );
 
     this.store.subscribe((s) => {
-      this.engine3d.applySettings(s);
+      this.applyRuntimeSettings(s);
+      this.activeRound?.setTrainingOptions({
+        infiniteAmmo: s.basic.infiniteAmmo,
+        recoilEnabled: s.basic.recoilEnabled,
+        playerInvincible: s.basic.playerInvincible,
+      });
     });
 
     window.addEventListener('resize', () => this.engine3d.applySettings(this.store.get()));
+    window.addEventListener('orientationchange', () => {
+      window.setTimeout(() => this.engine3d.applySettings(this.store.get()), 120);
+    });
 
-    // Build initial lobby background arena (Kingdom Range)
-    this.engine3d.applySettings(this.store.get());
+    // Build initial lobby background arena (Kingdom Range) & sync native refresh rate
+    this.applyRuntimeSettings(this.store.get());
     this.engine3d.buildArena(BUILTIN_SCENARIOS[0].scene.doc);
     this.lobbyView.show();
 
     void initNativeMobileChrome();
     requestAnimationFrame((now) => this.tick(now));
+  }
+
+  private applyRuntimeSettings(s: ReturnType<SettingsStore['get']>): void {
+    this.engine3d.applySettings(s);
+    nativeDevice.setTargetRefreshRate(s.audioVideo.fpsLimit);
+    if (nativeDevice.isSustainedPerformanceSupported()) {
+      nativeDevice.setSustainedPerformanceMode(Boolean(s.audioVideo.sustainedPerformance));
+    }
   }
 
   private startPlaylist(playlistId: string): void {
@@ -202,7 +247,14 @@ class GoodAimApp {
       this.advancePlaylist();
       return;
     }
-    this.startRound(entry, { rank: next.rank, weapon: next.weapon });
+    const b = this.store.get().basic;
+    this.startRound(entry, {
+      rank: next.rank,
+      weapon: next.weapon,
+      infiniteAmmo: b.infiniteAmmo,
+      recoilEnabled: b.recoilEnabled,
+      playerInvincible: b.playerInvincible,
+    });
   }
 
   private importScenario(jsonText: string): void {
@@ -220,35 +272,73 @@ class GoodAimApp {
 
   private startRound(entry: ScenarioEntry, override: RoundConfigOverride): void {
     this.sound.unlock();
+    this.haptics.tap();
     if (this.store.get().sensitivity.gyro.mode !== 'off') {
       void this.input.gyro.enable();
     }
 
+    const b = this.store.get().basic;
+    const mergedOverride: RoundConfigOverride = {
+      infiniteAmmo: b.infiniteAmmo,
+      recoilEnabled: b.recoilEnabled,
+      playerInvincible: b.playerInvincible,
+      ...override,
+    };
+
     this.lastScenario = entry;
-    this.lastOverride = override;
+    this.lastOverride = mergedOverride;
     this.input.resetInputs();
     this.lobbyView.hide();
     this.resultsView.hide();
+    this.damageOverlay.style.opacity = '0';
 
     this.engine3d.buildArena(entry.scene.doc);
 
-    this.activeRound = new DrillRoundEngine(entry, override, {
+    this.activeRound = new DrillRoundEngine(entry, mergedOverride, {
       onShot: (shot, hitscan, eye) => {
-        this.sound.playShot(this.activeRound?.weapon.weaponId ?? 'vandal');
-        this.engine3d.spawnShotFx(
-          eye,
-          hitscan.point,
-          Boolean(shot.hit && shot.zone === 'head'),
-          this.store.get().basic.bulletTracers,
-        );
+        const wid = this.activeRound?.weapon.weaponId ?? 'vandal';
+        this.sound.playShot(wid);
+        if (this.activeRound) {
+          this.engine3d.spawnShotFx(
+            this.activeRound,
+            this.store.get(),
+            eye,
+            hitscan.point,
+            Boolean(shot.hit && shot.zone === 'head'),
+            this.store.get().basic.bulletTracers,
+            shot.hit,
+          );
+        }
         if (shot.hit) {
-          this.hitMarkerTimer = 0.14;
-          this.hitMarkerHeadshot = shot.zone === 'head';
-          this.sound.playHit(shot.zone === 'head');
+          const isHs = shot.zone === 'head';
+          this.hitMarkerTimer = 0.16;
+          this.hitMarkerHeadshot = isHs;
+          this.sound.playHit(isHs);
+          if (isHs) this.haptics.headshot();
+          else this.haptics.fire(wid);
+        } else {
+          this.haptics.fire(wid);
         }
       },
-      onBotKill: (_bot, headshot, streak) => {
+      onBotShot: (from, to) => {
+        this.engine3d.spawnEnemyTracer(from, to);
+        this.sound.playShot('ghost');
+      },
+      onBotKill: (bot, headshot, streak, deadzoneBonus) => {
         this.sound.playKill(streak, headshot);
+        this.haptics.kill(headshot);
+        this.engine3d.notifyBotKilled(bot.id);
+        this.hudView.triggerKillBanner(streak, headshot, deadzoneBonus);
+      },
+      onDeadzoneKill: () => {
+        this.hudView.triggerDeadzoneBadge();
+      },
+      onFootstep: () => {
+        this.sound.playFootstep(true);
+      },
+      onLand: () => {
+        this.sound.playLand();
+        this.engine3d.triggerLandingDip();
       },
       onFlashThrow: () => {
         this.sound.playFlashThrow();
@@ -259,21 +349,42 @@ class GoodAimApp {
           this.toast(this.store.get().basic.language === 'th' ? 'หลบแฟลชสำเร็จ! +250' : 'FLASH DODGED! +250');
         }
       },
+      onReactionEvent: (kind, ms) => {
+        const isTh = this.store.get().basic.language === 'th';
+        if (kind === 'early') {
+          this.toast(isTh ? 'ยิงเร็วไป! รอบอทโผล่ก่อน' : 'TOO EARLY! Wait for the peek');
+        } else if (kind === 'miss') {
+          this.toast(isTh ? `ช้าเกินเวลา (${ms}ms)` : `TOO SLOW (>${ms}ms)`);
+        }
+      },
       onRoundComplete: (result) => {
         if (document.pointerLockElement) document.exitPointerLock();
         const isNewBest = this.store.recordScore(result.scenarioId, result.rank, result.score);
+        const grade = computeBenchmarkGrade(result);
+        const baselineStats = this.store.recordRunHistory(result.scenarioId, result.rank, {
+          timestamp: Date.now(),
+          score: result.score,
+          kills: result.kills,
+          accuracy: result.accuracy,
+          headshotPct: result.headshotPct,
+          avgReactionMs: result.avgReactionMs,
+          bestReactionMs: result.bestReactionMs,
+          grade: grade.tier,
+          rating: grade.rating,
+        });
         if (result.playerDied && this.store.get().basic.autoRestartOnDeath) {
           this.startRound(this.lastScenario, this.lastOverride);
           return;
         }
         this.hudView.hide();
         this.flashOverlay.style.opacity = '0';
+        this.damageOverlay.style.opacity = '0';
         this.clearCrosshair();
-        this.resultsView.show(result, isNewBest, this.playlistQueue.length);
+        this.resultsView.show(result, isNewBest, this.playlistQueue.length, baselineStats);
       },
     });
 
-    this.hudView.show(this.activeRound.weapon.weaponId);
+    this.hudView.show(this.activeRound.weapon.weaponId, this.activeRound.playerMovable);
   }
 
   private exitToLobby(): void {
@@ -284,6 +395,7 @@ class GoodAimApp {
     this.hudView.hide();
     this.resultsView.hide();
     this.flashOverlay.style.opacity = '0';
+    this.damageOverlay.style.opacity = '0';
     this.clearCrosshair();
     this.engine3d.buildArena(BUILTIN_SCENARIOS[0].scene.doc);
     this.lobbyView.show();
@@ -294,7 +406,10 @@ class GoodAimApp {
     if (action === 'ads') this.activeRound.toggleAds(false);
     else if (action === 'scope') this.activeRound.cycleScope();
     else if (action === 'reload') {
-      if (this.activeRound.reload()) this.sound.playReload();
+      if (!this.activeRound.infiniteAmmo && this.activeRound.reload()) {
+        this.sound.playReload();
+        this.haptics.reload();
+      }
     } else if (action === 'slot1') this.activeRound.setWeapon(this.lastOverride.weapon ?? this.lastScenario.scene.doc.rules.weapon);
     else if (action === 'slot2') this.activeRound.setWeapon('classic');
     else if (action === 'slot3') this.activeRound.setWeapon('melee');
@@ -324,13 +439,16 @@ class GoodAimApp {
     const settings = this.store.get();
     const minFrameMs = settings.audioVideo.fpsLimit > 0 ? 1000 / settings.audioVideo.fpsLimit : 0;
     const elapsedMs = now - this.lastFrameTime;
-    if (minFrameMs > 0 && elapsedMs < minFrameMs * 0.92) {
+    // Sub-millisecond VSync tolerance (-0.45ms) so 60/90/120Hz locks smoothly without skipping VSync beats
+    if (minFrameMs > 0 && elapsedMs < minFrameMs - 0.45) {
       return;
     }
 
     const dt = Math.min(0.05, Math.max(0.001, elapsedMs / 1000));
     this.lastFrameTime = now;
-    this.fpsSmoothed += (1 / dt - this.fpsSmoothed) * 0.1;
+    const clampedElapsedMs = Math.min(50, Math.max(1, elapsedMs));
+    this.frameTimeSmoothedMs += (clampedElapsedMs - this.frameTimeSmoothedMs) * 0.12;
+    this.fpsSmoothed += (1000 / clampedElapsedMs - this.fpsSmoothed) * 0.12;
 
     if (this.activeRound && !this.activeRound.finished) {
       if (!this.activeRound.paused) {
@@ -340,14 +458,20 @@ class GoodAimApp {
       }
 
       this.engine3d.renderFrame(this.activeRound, settings, dt);
-      this.hudView.updateLive(this.activeRound, this.fpsSmoothed);
+      this.hudView.updateLive(this.activeRound, this.fpsSmoothed, this.frameTimeSmoothedMs);
 
-      // Flash blind overlay
+      // Flash blind & red damage vignette overlays
       const blindAlpha =
         this.activeRound.blindTimer > 0
           ? Math.min(0.98, this.activeRound.blindTimer / Math.max(0.15, this.activeRound.blindMax))
           : 0;
       this.flashOverlay.style.opacity = String(blindAlpha);
+
+      const dmgAlpha =
+        this.activeRound.damageFlashTimer > 0
+          ? Math.min(0.85, (this.activeRound.damageFlashTimer / 0.28) * 0.85)
+          : 0;
+      this.damageOverlay.style.opacity = String(dmgAlpha);
 
       // Dynamic Crosshair / Sniper Scope
       if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);

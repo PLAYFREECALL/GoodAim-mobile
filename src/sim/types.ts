@@ -109,6 +109,12 @@ export interface ScenarioRules {
   maxAlive?: number;
   spawnInterval?: number;
   healOnKill?: boolean;
+  /** OKIAIMX-style reaction speed test: randomized peek delay + millisecond timing window */
+  reactionMode?: boolean;
+  reactionDelayRange?: [number, number];
+  reactionTrials?: number;
+  /** Double Shot / multi-hit burst mode: requires exact N valid hits to eliminate each bot */
+  requiredHitsToKill?: number;
 }
 
 export interface ScenarioDoc {
@@ -141,7 +147,22 @@ export interface ScenarioItem {
   description: string;
   descriptionTh: string;
   category: TrainingCategory;
-  subMode: 'free' | 'practice' | 'challenge' | 'ranked' | 'antiflash' | 'orb' | 'tracking' | 'aimrush' | 'preaim' | 'retake' | 'hold';
+  subMode:
+    | 'free'
+    | 'practice'
+    | 'challenge'
+    | 'ranked'
+    | 'antiflash'
+    | 'orb'
+    | 'tracking'
+    | 'aimrush'
+    | 'preaim'
+    | 'retake'
+    | 'hold'
+    | 'reaction'
+    | 'doubleshot'
+    | 'micro'
+    | 'benchmark';
   type: 'aim' | 'hold' | 'basic' | 'flash' | 'moment';
   mapId: string;
   shareCode: string;
@@ -199,6 +220,10 @@ export interface RoundResult {
   accuracy: number; // 0..100
   headshotPct: number; // 0..100
   avgReactionMs: number;
+  bestReactionMs: number;
+  reactionMisses: number;
+  falseStarts: number;
+  isReactionMode: boolean;
   flashesDodged: number;
   flashesBlinded: number;
   elapsedSeconds: number;
