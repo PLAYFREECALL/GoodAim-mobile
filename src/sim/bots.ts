@@ -1,8 +1,10 @@
 import { hasLineOfSight, type HitTarget } from './hitscan';
 import { ShotRandom } from './rng';
 import { ENEMY_RANKS, FLASH_RULES } from './rulesets/drills';
-import { TICK_DT } from './rulesets/movement';
+import { MOVEMENT_RULES, TICK_DT } from './rulesets/movement';
 import type { AABB, BotArchetype, EnemyRank, HitZone, Vec3 } from './types';
+
+export type BotStrafePattern = 'adad' | 'jiggle' | 'wide' | 'hold';
 
 export interface ActiveBot extends HitTarget {
   archetype: BotArchetype;
@@ -15,7 +17,15 @@ export interface ActiveBot extends HitTarget {
   spawnedAt: number;
   velX: number;
   velZ: number;
+  accelX: number;
+  accelZ: number;
+  // Grounded 128-tick combat movement state
+  hitSlowTimer: number;
+  crouchRatio: number;
+  crouchTarget: boolean;
   // Behavior timers
+  strafePattern: BotStrafePattern;
+  patternTimer: number;
   strafeDir: 1 | -1;
   strafeTimer: number;
   strafePause: number;
@@ -61,6 +71,20 @@ export interface BotStepEvents {
 
 export const ROUND_START_GRACE_SEC = 1.5;
 
+function pickNextStrafePattern(rng: ShotRandom, rank: EnemyRank): BotStrafePattern {
+  const r = rng.next();
+  if (rank === 'immortal' || rank === 'radiant') {
+    if (r < 0.34) return 'jiggle';
+    if (r < 0.68) return 'adad';
+    if (r < 0.9) return 'wide';
+    return 'hold';
+  }
+  if (r < 0.22) return 'jiggle';
+  if (r < 0.62) return 'adad';
+  if (r < 0.85) return 'wide';
+  return 'hold';
+}
+
 export function createBot(
   id: number,
   spawn: Vec3,
@@ -78,6 +102,7 @@ export function createBot(
   },
 ): ActiveBot {
   const rankCfg = ENEMY_RANKS[rank];
+  const initialPattern = pickNextStrafePattern(rng, rank);
   return {
     id,
     alive: true,
@@ -95,10 +120,17 @@ export function createBot(
     spawnedAt: now,
     velX: 0,
     velZ: 0,
+    accelX: 0,
+    accelZ: 0,
+    hitSlowTimer: 0,
+    crouchRatio: 0,
+    crouchTarget: false,
+    strafePattern: initialPattern,
+    patternTimer: rng.range(1.1, 2.4),
     strafeDir: rng.next() < 0.5 ? -1 : 1,
-    strafeTimer: rng.range(0.55, 1.45),
+    strafeTimer: initialPattern === 'jiggle' ? rng.range(0.15, 0.24) : rng.range(0.32, 0.72),
     strafePause: 0,
-    strafeSpeed: options?.strafeSpeed ?? 4.6,
+    strafeSpeed: options?.strafeSpeed ?? 5.4,
     strafeRange: options?.strafeRange ?? 3.2,
     peekWaypoints: options?.waypoints,
     peekIndex: 0,
@@ -121,6 +153,8 @@ export function applyDamageToBot(
   bot.hitFlashTimer = 0.16;
   bot.lastHitZone = zone;
   bot.hitsTaken++;
+  // Authentic VALORANT tagging (hit-slow) when struck
+  bot.hitSlowTimer = MOVEMENT_RULES.hitSlow.duration;
   if (invincible) {
     return { dealt: damage, killed: false };
   }
@@ -151,6 +185,7 @@ export function applyHitsToKillBot(
   bot.hitFlashTimer = 0.16;
   bot.lastHitZone = zone;
   bot.hitsTaken++;
+  bot.hitSlowTimer = MOVEMENT_RULES.hitSlow.duration;
   const killed = bot.hitsTaken >= Math.max(1, requiredHits);
   if (killed) {
     bot.hp = 0;
@@ -159,6 +194,129 @@ export function applyHitsToKillBot(
     bot.hp = Math.max(1, Math.round(bot.maxHp * (1 - bot.hitsTaken / requiredHits)));
   }
   return { dealt: Math.round(displayDamage), killed };
+}
+
+function isBotBlocked(x: number, z: number, y: number, radius: number, walls: AABB[]): boolean {
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.collidable === false) continue;
+    if (x + radius > w.minX && x - radius < w.maxX && z + radius > w.minZ && z - radius < w.maxZ && y < w.maxY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Shared 128-tick VALORANT horizontal acceleration / friction / braking physics for bots.
+ * Keeps bot strafes, counter-strafe stops, tagging slow, and crouch transitions physically
+ * identical to real player movement.
+ */
+function stepBotPhysics(
+  bot: ActiveBot,
+  wishX: number,
+  wishZ: number,
+  maxSpeedBase: number,
+  walls: AABB[],
+  dt: number,
+): boolean {
+  const prevVelX = bot.velX;
+  const prevVelZ = bot.velZ;
+
+  // Smooth crouch transition (0.275s) synced to hitbox
+  const crouchRate = dt / MOVEMENT_RULES.crouch.transitionSeconds;
+  if (bot.crouchTarget) {
+    bot.crouchRatio = Math.min(1, bot.crouchRatio + crouchRate);
+  } else {
+    bot.crouchRatio = Math.max(0, bot.crouchRatio - crouchRate);
+  }
+  bot.crouched = bot.crouchRatio > 0.45;
+
+  // Tagging (hit-slow) decay
+  if (bot.hitSlowTimer > 0) {
+    bot.hitSlowTimer = Math.max(0, bot.hitSlowTimer - dt);
+  }
+
+  const mode = bot.crouched ? MOVEMENT_RULES.modes.crouch : MOVEMENT_RULES.modes.run;
+  const slowFactor = bot.hitSlowTimer > 0 ? MOVEMENT_RULES.hitSlow.speedFactor : 1.0;
+  const maxSpeed = maxSpeedBase * mode.maxSpeed * slowFactor;
+
+  const wishMag = Math.hypot(wishX, wishZ);
+  const hasWish = wishMag > 0.05;
+  let dirX = 0;
+  let dirZ = 0;
+  if (hasWish) {
+    dirX = wishX / wishMag;
+    dirZ = wishZ / wishMag;
+  }
+
+  const speed = Math.hypot(bot.velX, bot.velZ);
+  const frictionRate = MOVEMENT_RULES.base.friction * mode.friction;
+  const frictionMin = MOVEMENT_RULES.base.frictionMin * mode.frictionMin;
+  const brakingRate = MOVEMENT_RULES.base.braking * mode.braking;
+  const accelRate = MOVEMENT_RULES.base.accel * mode.accel;
+
+  if (speed > 1e-4) {
+    // Check whether bot is stopping or actively counter-strafing opposite to velocity
+    const dot = hasWish ? (bot.velX * dirX + bot.velZ * dirZ) / speed : 0;
+    const decelBase = Math.max(speed * frictionRate, frictionMin);
+    const drop = (!hasWish || dot < -0.15 ? decelBase + brakingRate : decelBase * (1 - Math.max(0, dot))) * dt;
+    const nextSpeed = Math.max(0, speed - drop);
+    const scale = nextSpeed / speed;
+    bot.velX *= scale;
+    bot.velZ *= scale;
+  } else {
+    bot.velX = 0;
+    bot.velZ = 0;
+  }
+
+  if (hasWish && maxSpeed > 0.01) {
+    const clampedWish = Math.min(1, wishMag);
+    const targetSpeed = maxSpeed * clampedWish;
+    const currentAlongWish = bot.velX * dirX + bot.velZ * dirZ;
+    const addSpeed = targetSpeed - currentAlongWish;
+    if (addSpeed > 0) {
+      const accelStep = Math.min(addSpeed, accelRate * dt);
+      bot.velX += dirX * accelStep;
+      bot.velZ += dirZ * accelStep;
+    }
+    const postSpeed = Math.hypot(bot.velX, bot.velZ);
+    if (postSpeed > targetSpeed && postSpeed > 1e-4) {
+      const decay = Math.max(targetSpeed, postSpeed - MOVEMENT_RULES.aboveMaxDecay * dt);
+      const s = decay / postSpeed;
+      bot.velX *= s;
+      bot.velZ *= s;
+    }
+  }
+
+  // Record acceleration vector (for inertia lean & braking knee dip in BotAnimator)
+  if (dt > 1e-5) {
+    const invDt = 1 / dt;
+    const rawAx = (bot.velX - prevVelX) * invDt;
+    const rawAz = (bot.velZ - prevVelZ) * invDt;
+    const smooth = Math.min(1, dt * 18);
+    bot.accelX += (rawAx - bot.accelX) * smooth;
+    bot.accelZ += (rawAz - bot.accelZ) * smooth;
+  }
+
+  // Separate-axis wall sliding collision
+  const r = bot.radius || 0.35;
+  let blocked = false;
+  const candX = bot.position.x + bot.velX * dt;
+  if (!isBotBlocked(candX, bot.position.z, bot.position.y, r, walls)) {
+    bot.position.x = candX;
+  } else {
+    bot.velX = 0;
+    blocked = true;
+  }
+  const candZ = bot.position.z + bot.velZ * dt;
+  if (!isBotBlocked(bot.position.x, candZ, bot.position.y, r, walls)) {
+    bot.position.z = candZ;
+  } else {
+    bot.velZ = 0;
+    blocked = true;
+  }
+  return blocked;
 }
 
 export function stepBotsAndFlashes(
@@ -184,6 +342,7 @@ export function stepBotsAndFlashes(
   const rankCfg = ENEMY_RANKS[rank];
   const canBotsEngage = !disableBotShooting && elapsedSeconds >= ROUND_START_GRACE_SEC;
   let shootersThisTick = 0;
+  const isHighRank = rank === 'immortal' || rank === 'radiant';
 
   for (const bot of bots) {
     if (bot.hitFlashTimer > 0) bot.hitFlashTimer = Math.max(0, bot.hitFlashTimer - dt);
@@ -195,96 +354,118 @@ export function stepBotsAndFlashes(
     const dist = Math.hypot(dx, dz);
     bot.yaw = Math.atan2(-dx, -dz);
 
+    // Perpendicular strafe basis relative to LOS toward player
+    const invDist = dist > 0.001 ? 1 / dist : 0;
+    const fwdX = dx * invDist;
+    const fwdZ = dz * invDist;
+    const perpX = -fwdZ; // Bot's right vector relative to player
+    const perpZ = fwdX;
+
+    let wishX = 0;
+    let wishZ = 0;
+
     if (bot.archetype === 'strafe') {
+      bot.patternTimer -= dt;
+      if (bot.patternTimer <= 0) {
+        bot.strafePattern = pickNextStrafePattern(rng, rank);
+        bot.patternTimer =
+          bot.strafePattern === 'jiggle'
+            ? rng.range(0.75, 1.35)
+            : bot.strafePattern === 'wide'
+              ? rng.range(0.95, 1.55)
+              : bot.strafePattern === 'hold'
+                ? rng.range(0.28, 0.52)
+                : rng.range(1.1, 2.1);
+        bot.crouchTarget = bot.strafePattern === 'hold' && isHighRank && rng.next() < 0.45;
+      }
+
       if (bot.strafePause > 0) {
         bot.strafePause -= dt;
-        bot.velX *= Math.max(0, 1 - dt * 18);
-        bot.velZ *= Math.max(0, 1 - dt * 18);
+        // Counter-strafe deadzone stop: wish = 0 engages real braking friction
+        wishX = 0;
+        wishZ = 0;
+      } else if (bot.strafePattern === 'hold') {
+        wishX = 0;
+        wishZ = 0;
       } else {
         bot.strafeTimer -= dt;
         if (bot.strafeTimer <= 0) {
           bot.strafeDir = bot.strafeDir === 1 ? -1 : 1;
-          bot.strafeTimer = rng.range(0.45, 1.35);
-          // Occasional counter-strafe micro-pause like VALORANT ADAD
-          if (rng.next() < 0.35) bot.strafePause = rng.range(0.08, 0.2);
+          if (bot.strafePattern === 'jiggle') {
+            bot.strafeTimer = rng.range(0.14, 0.22);
+          } else if (bot.strafePattern === 'wide') {
+            bot.strafeTimer = rng.range(0.48, 0.85);
+            bot.strafePause = rng.range(0.12, 0.24);
+          } else {
+            // ADAD burst-strafe with crisp micro counter-strafe stop
+            bot.strafeTimer = rng.range(0.28, 0.58);
+            if (rng.next() < 0.48) bot.strafePause = rng.range(0.08, 0.17);
+          }
+          bot.crouchTarget = false;
         }
-        const desiredX = bot.strafeDir * bot.strafeSpeed;
-        bot.velX += (desiredX - bot.velX) * Math.min(1, dt * 14);
-        bot.velZ *= Math.max(0, 1 - dt * 14);
+        wishX = perpX * bot.strafeDir;
+        wishZ = perpZ * bot.strafeDir;
       }
-      const nextX = bot.position.x + bot.velX * dt;
-      if (Math.abs(nextX - bot.spawnPos.x) > bot.strafeRange) {
-        bot.strafeDir = nextX > bot.spawnPos.x ? -1 : 1;
-      } else {
-        bot.position.x = nextX;
+
+      // Soft tether to spawnPos along the perpendicular axis so bots stay on their angle
+      const offX = bot.position.x - bot.spawnPos.x;
+      const offZ = bot.position.z - bot.spawnPos.z;
+      const offPerp = offX * perpX + offZ * perpZ;
+      if (Math.abs(offPerp) > bot.strafeRange) {
+        bot.strafeDir = offPerp > 0 ? -1 : 1;
+        wishX = perpX * bot.strafeDir;
+        wishZ = perpZ * bot.strafeDir;
+      }
+
+      const blocked = stepBotPhysics(bot, wishX, wishZ, bot.strafeSpeed, walls, dt);
+      if (blocked) {
+        bot.strafeDir = bot.strafeDir === 1 ? -1 : 1;
+        bot.strafeTimer = rng.range(0.25, 0.5);
       }
     } else if (bot.archetype === 'peek' && bot.peekWaypoints && bot.peekWaypoints.length > 0) {
+      bot.crouchTarget = false;
       const wp = bot.peekWaypoints[bot.peekIndex];
       const wx = wp[0] - bot.position.x;
       const wz = wp[2] - bot.position.z;
       const wDist = Math.hypot(wx, wz);
-      if (wDist < 0.25) {
-        bot.velX *= Math.max(0, 1 - dt * 18);
-        bot.velZ *= Math.max(0, 1 - dt * 18);
+      if (wDist < 0.28) {
         bot.strafePause += dt;
-        if (bot.strafePause > 0.45) {
+        const holdTime = isHighRank ? 0.34 : 0.48;
+        if (bot.strafePause > holdTime) {
           bot.strafePause = 0;
           bot.peekIndex = (bot.peekIndex + 1) % bot.peekWaypoints.length;
         }
       } else {
-        const step = Math.min(wDist, bot.strafeSpeed * dt);
-        const mx = (wx / wDist) * step;
-        const mz = (wz / wDist) * step;
-        bot.position.x += mx;
-        bot.position.z += mz;
-        const invDt = dt > 1e-5 ? 1 / dt : 0;
-        bot.velX = mx * invDt;
-        bot.velZ = mz * invDt;
+        // Taper wish slightly inside final 0.5m for crisp counter-strafe stop at corner
+        const arriveScale = wDist < 0.5 ? wDist / 0.5 : 1.0;
+        wishX = (wx / wDist) * arriveScale;
+        wishZ = (wz / wDist) * arriveScale;
       }
+      stepBotPhysics(bot, wishX, wishZ, bot.strafeSpeed, walls, dt);
     } else if (bot.archetype === 'rusher') {
+      bot.crouchTarget = false;
       if (dist > 2.6) {
-        const prevX = bot.position.x;
-        const prevZ = bot.position.z;
-        const nx = dx / Math.max(0.001, dist);
-        const nz = dz / Math.max(0.001, dist);
-        const step = Math.min(dist - 2.4, 4.2 * dt);
-        const candX = prevX + nx * step;
-        const candZ = prevZ + nz * step;
-        let blocked = false;
-        for (const w of walls) {
-          if (w.collidable === false) continue;
-          if (
-            candX + 0.35 > w.minX &&
-            candX - 0.35 < w.maxX &&
-            candZ + 0.35 > w.minZ &&
-            candZ - 0.35 < w.maxZ &&
-            bot.position.y < w.maxY
-          ) {
-            blocked = true;
-            break;
-          }
+        wishX = fwdX;
+        wishZ = fwdZ;
+        const blocked = stepBotPhysics(bot, wishX, wishZ, Math.min(5.2, bot.strafeSpeed), walls, dt);
+        if (blocked) {
+          stepBotPhysics(bot, perpX * bot.strafeDir, perpZ * bot.strafeDir, 4.2, walls, dt);
         }
-        if (!blocked) {
-          bot.position.x = candX;
-          bot.position.z = candZ;
-        } else {
-          bot.position.x += -nz * 2.5 * dt * bot.strafeDir;
-        }
-        const invDt = dt > 1e-5 ? 1 / dt : 0;
-        bot.velX = (bot.position.x - prevX) * invDt;
-        bot.velZ = (bot.position.z - prevZ) * invDt;
       } else {
-        bot.velX *= Math.max(0, 1 - dt * 16);
-        bot.velZ *= Math.max(0, 1 - dt * 16);
+        stepBotPhysics(bot, 0, 0, bot.strafeSpeed, walls, dt);
       }
     } else {
-      bot.velX *= Math.max(0, 1 - dt * 16);
-      bot.velZ *= Math.max(0, 1 - dt * 16);
+      bot.crouchTarget = false;
+      stepBotPhysics(bot, 0, 0, bot.strafeSpeed, walls, dt);
     }
 
     // Bot shooter AI when rank !== 'off', humanoid, and past round-start grace period
     if (rank !== 'off' && bot.shape === 'humanoid' && canBotsEngage) {
-      const botEye: Vec3 = { x: bot.position.x, y: bot.position.y + 1.55, z: bot.position.z };
+      const botEye: Vec3 = {
+        x: bot.position.x,
+        y: bot.position.y + (bot.crouched ? 1.18 : 1.55),
+        z: bot.position.z,
+      };
       const canSee = dist < 65 && hasLineOfSight(botEye, playerEye, walls);
       if (canSee) {
         bot.losTime += dt;
@@ -292,8 +473,12 @@ export function stepBotsAndFlashes(
           bot.fireTimer -= dt;
           if (bot.fireTimer <= 0) {
             shootersThisTick++;
-            // Realistic mobile-fair burst interval (0.36–0.62s)
+            // Realistic mobile-fair burst interval (0.36–0.62s) + brief counter-strafe stop while firing
             bot.fireTimer = rng.range(0.36, 0.62);
+            if (bot.archetype === 'strafe') {
+              bot.strafePause = Math.max(bot.strafePause, rng.range(0.08, 0.14));
+              if (isHighRank && rng.next() < 0.25) bot.crouchTarget = true;
+            }
             const hitChance = Math.max(
               0.08,
               Math.min(0.65, 1.35 / Math.max(1.2, rankCfg.aimErrorDeg)),
@@ -308,7 +493,6 @@ export function stepBotsAndFlashes(
             events.botShots.push({ from: botEye, to: shotTarget, hit });
 
             if (hit) {
-              const isHighRank = rank === 'immortal' || rank === 'radiant';
               const isHead = rankCfg.heads && rng.next() < (isHighRank ? 0.22 : 0.12);
               // Fair mobile TTK: never random 160-dmg 1-tap from full HP/Armor on first bullet
               const dmg = isHead ? (isHighRank ? 110 : 70) : isHighRank ? 38 : 28;

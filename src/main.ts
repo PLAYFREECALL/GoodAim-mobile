@@ -483,18 +483,24 @@ class GoodAimApp {
       this.engine3d.renderFrame(this.activeRound, settings, dt);
       this.hudView.updateLive(this.activeRound, this.fpsSmoothed, this.frameTimeSmoothedMs);
 
-      // Flash blind & red damage vignette overlays
+      // Flash blind & red damage vignette overlays (dirty-checked to avoid compositor thrash)
       const blindAlpha =
         this.activeRound.blindTimer > 0
           ? Math.min(0.98, this.activeRound.blindTimer / Math.max(0.15, this.activeRound.blindMax))
           : 0;
-      this.flashOverlay.style.opacity = String(blindAlpha);
+      const blindStr = blindAlpha === 0 ? '0' : blindAlpha.toFixed(3);
+      if (this.flashOverlay.style.opacity !== blindStr) {
+        this.flashOverlay.style.opacity = blindStr;
+      }
 
       const dmgAlpha =
         this.activeRound.damageFlashTimer > 0
           ? Math.min(0.85, (this.activeRound.damageFlashTimer / 0.28) * 0.85)
           : 0;
-      this.damageOverlay.style.opacity = String(dmgAlpha);
+      const dmgStr = dmgAlpha === 0 ? '0' : dmgAlpha.toFixed(3);
+      if (this.damageOverlay.style.opacity !== dmgStr) {
+        this.damageOverlay.style.opacity = dmgStr;
+      }
 
       // Dynamic Crosshair / Sniper Scope
       if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);

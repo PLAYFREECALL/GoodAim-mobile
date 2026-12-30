@@ -30,6 +30,7 @@ import {
 
 interface TracerVisual {
   mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   start: THREE.Vector3;
   dir: THREE.Vector3;
   totalDist: number;
@@ -37,23 +38,38 @@ interface TracerVisual {
   thickness: number;
   life: number;
   maxLife: number;
+  active: boolean;
 }
 
-interface ImpactBurstVisual {
-  flash: THREE.Sprite;
-  ring?: THREE.Mesh;
-  sparks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[];
+interface SparkVisual {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  active: boolean;
+}
+
+interface ImpactFlashVisual {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  hasRing: boolean;
   life: number;
   maxLife: number;
   headshot: boolean;
+  active: boolean;
 }
 
 interface MuzzleSmokeVisual {
   sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
   startScale: number;
+  active: boolean;
 }
 
 interface BotMeshBundle {
@@ -373,14 +389,41 @@ export class Engine3D {
   private botAgentSkin = 'random';
   private selectedAgent: PlayableAgentId = 'jett';
   private tmpMuzzleWorld = new THREE.Vector3();
+  private tmpShotEnd = new THREE.Vector3();
+  private tmpShotEye = new THREE.Vector3();
+  private tmpShotStart = new THREE.Vector3();
+  private tmpShotDelta = new THREE.Vector3();
+  private tmpToCam = new THREE.Vector3();
+  private tmpAliveIds = new Set<number>();
+  private tmpAnimInput = {
+    dt: 0,
+    velX: 0,
+    velZ: 0,
+    accelX: 0,
+    accelZ: 0,
+    crouchRatio: 0,
+    yaw: 0,
+    hitFlashTimer: 0,
+    lastHitZone: undefined as 'head' | 'body' | 'legs' | undefined,
+  };
 
   private botMeshes = new Map<number, BotMeshBundle>();
   private dyingBots: DyingBotEntry[] = [];
   private flashMeshes = new Map<number, THREE.Mesh>();
-  private tracers: TracerVisual[] = [];
-  private impacts: ImpactBurstVisual[] = [];
-  private smokes: MuzzleSmokeVisual[] = [];
-  private decals: THREE.Mesh[] = [];
+  private flashOrbMat = new THREE.MeshBasicMaterial({ color: '#fff799' });
+
+  // Fixed zero-allocation FX pools (stay attached to fxGroup permanently; toggled via visible)
+  private tracerPool: TracerVisual[] = [];
+  private sparkPool: SparkVisual[] = [];
+  private impactPool: ImpactFlashVisual[] = [];
+  private smokePool: MuzzleSmokeVisual[] = [];
+  private decalPool: THREE.Mesh[] = [];
+  private decalWriteIdx = 0;
+  private decalMat!: THREE.MeshBasicMaterial;
+  private tracerCursor = 0;
+  private sparkCursor = 0;
+  private impactCursor = 0;
+  private smokeCursor = 0;
 
   private currentWeaponVisual: WeaponId | null = null;
   private muzzleFlashTimer = 0;
@@ -491,19 +534,156 @@ export class Engine3D {
     }
     this.muzzleAnchor.add(this.muzzleJetGroup);
 
+    // Keep muzzleLight permanently visible as a direct child of camera (intensity=0 when idle)
+    // so Three.js NEVER recompiles shaders for NUM_POINT_LIGHTS changes when firing starts!
     this.muzzleLight = new THREE.PointLight('#ffb85c', 0, 3.2, 2);
-    this.muzzleAnchor.add(this.muzzleLight);
     this.muzzleAnchor.visible = false;
 
     this.packedViewmodelRoot.visible = false;
     const vmKeyLight = new THREE.PointLight('#fff4e4', 1.3, 2.4, 1.5);
     vmKeyLight.position.set(0.35, 0.45, 0.25);
     this.camera.add(vmKeyLight);
+    this.camera.add(this.muzzleLight);
     this.camera.add(this.viewmodelRoot);
     this.camera.add(this.packedViewmodelRoot);
     this.camera.add(this.muzzleAnchor);
 
+    this.initFxPools();
     this.resize(1);
+    this.renderer.compile(this.scene, this.camera);
+  }
+
+  private initFxPools(): void {
+    // 24 volumetric tracers
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#ffe399',
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.tracerGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.fxGroup.add(mesh);
+      this.tracerPool.push({
+        mesh,
+        mat,
+        start: new THREE.Vector3(),
+        dir: new THREE.Vector3(0, 0, -1),
+        totalDist: 1,
+        streakLen: 1,
+        thickness: 0.014,
+        life: 0,
+        maxLife: 0.1,
+        active: false,
+      });
+    }
+
+    // 80 kinetic sparks
+    for (let i = 0; i < 80; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#ffd87a',
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sparkGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.fxGroup.add(mesh);
+      this.sparkPool.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.18,
+        active: false,
+      });
+    }
+
+    // 18 impact flashes + expanding shockwave rings
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.softGlowTex,
+        color: '#ffea9c',
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      this.fxGroup.add(sprite);
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#ffe299',
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(this.ringGeo, ringMat);
+      ring.visible = false;
+      ring.frustumCulled = false;
+      this.fxGroup.add(ring);
+
+      this.impactPool.push({
+        sprite,
+        mat,
+        ring,
+        ringMat,
+        hasRing: false,
+        life: 0,
+        maxLife: 0.18,
+        headshot: false,
+        active: false,
+      });
+    }
+
+    // 24 barrel smoke / wall dust puffs
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.softGlowTex,
+        color: '#94a3b8',
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      this.fxGroup.add(sprite);
+      this.smokePool.push({
+        sprite,
+        mat,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.26,
+        startScale: 0.085,
+        active: false,
+      });
+    }
+
+    // 64 wall bullet decals sharing ONE single material (ring buffer)
+    this.decalMat = new THREE.MeshBasicMaterial({
+      map: this.bulletDecalTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    for (let i = 0; i < 64; i++) {
+      const decal = new THREE.Mesh(this.decalGeo, this.decalMat);
+      decal.visible = false;
+      this.fxGroup.add(decal);
+      this.decalPool.push(decal);
+    }
   }
 
   invalidateAssetPackCache(): void {
@@ -649,12 +829,11 @@ export class Engine3D {
     this.resize(settings.audioVideo.resolutionScale, this.qualityTier);
     this.lastHighlightColor = settings.basic.enemyHighlightColor;
 
-    // Trim pooled decals immediately if user lowers quality
-    while (this.decals.length > this.maxDecalCount) {
-      const oldest = this.decals.shift()!;
-      this.fxGroup.remove(oldest);
-      (oldest.material as THREE.Material).dispose();
+    // Hide pooled decals beyond active quality cap (zero dispose / reallocation)
+    for (let i = 0; i < this.decalPool.length; i++) {
+      if (i >= this.maxDecalCount) this.decalPool[i].visible = false;
     }
+    if (this.decalWriteIdx >= this.maxDecalCount) this.decalWriteIdx = 0;
 
     // Apply anisotropy to shared crate texture & toggle live contact shadows
     if (prevQuality !== this.qualityTier) {
@@ -1312,6 +1491,7 @@ export class Engine3D {
           this.tmpMuzzleWorld.y,
           this.tmpMuzzleWorld.z - (isSuppressed ? 0.14 : 0.02),
         );
+        this.muzzleLight.position.copy(this.muzzleAnchor.position);
       }
       this.camera.updateMatrixWorld(true);
       return isSniperScoped;
@@ -1356,6 +1536,7 @@ export class Engine3D {
     this.proceduralMuzzleMarker.getWorldPosition(this.tmpMuzzleWorld);
     this.camera.worldToLocal(this.tmpMuzzleWorld);
     this.muzzleAnchor.position.copy(this.tmpMuzzleWorld);
+    this.muzzleLight.position.copy(this.tmpMuzzleWorld);
     this.camera.updateMatrixWorld(true);
     return isSniperScoped;
   }
@@ -1368,38 +1549,57 @@ export class Engine3D {
 
     tr.mesh.position.copy(tr.start).addScaledVector(tr.dir, midDist);
     tr.mesh.scale.set(tr.thickness, segLen, tr.thickness);
-    (tr.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(1, (1 - t * t) * 1.1);
+    tr.mat.opacity = Math.min(1, (1 - t * t) * 1.1);
   }
 
   private addTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: string, thickness: number, maxLife: number): void {
-    const delta = new THREE.Vector3().subVectors(end, start);
-    const totalDist = delta.length();
-    if (totalDist < 0.25) return;
+    this.tmpShotDelta.subVectors(end, start);
+    const totalDist = this.tmpShotDelta.length();
+    if (totalDist < 0.25 || this.tracerPool.length === 0) return;
 
-    const dir = delta.divideScalar(totalDist);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(this.tracerGeo, mat);
-    mesh.quaternion.setFromUnitVectors(UP_VEC, dir);
+    const tr = this.tracerPool[this.tracerCursor];
+    this.tracerCursor = (this.tracerCursor + 1) % this.tracerPool.length;
 
-    const tr: TracerVisual = {
-      mesh,
-      start: start.clone(),
-      dir,
-      totalDist,
-      streakLen: Math.min(totalDist, Math.max(1.8, totalDist * 0.42)),
-      thickness,
-      life: maxLife,
-      maxLife,
-    };
+    tr.dir.copy(this.tmpShotDelta).divideScalar(totalDist);
+    tr.start.copy(start);
+    tr.totalDist = totalDist;
+    tr.streakLen = Math.min(totalDist, Math.max(1.8, totalDist * 0.42));
+    tr.thickness = thickness;
+    tr.life = maxLife;
+    tr.maxLife = maxLife;
+    tr.active = true;
+
+    tr.mat.color.set(colorHex);
+    tr.mat.opacity = 0.95;
+    tr.mesh.quaternion.setFromUnitVectors(UP_VEC, tr.dir);
+    tr.mesh.visible = true;
     this.updateTracerSegment(tr, 0);
-    this.fxGroup.add(mesh);
-    this.tracers.push(tr);
+  }
+
+  private acquireSmoke(
+    pos: THREE.Vector3,
+    colorHex: string,
+    startScale: number,
+    opacity: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    maxLife: number,
+  ): void {
+    if (this.smokePool.length === 0) return;
+    const sm = this.smokePool[this.smokeCursor];
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokePool.length;
+
+    sm.mat.color.set(colorHex);
+    sm.mat.opacity = opacity;
+    sm.sprite.position.copy(pos);
+    sm.sprite.scale.set(startScale, startScale, 1);
+    sm.sprite.visible = true;
+    sm.vel.set(vx, vy, vz);
+    sm.startScale = startScale;
+    sm.life = maxLife;
+    sm.maxLife = maxLife;
+    sm.active = true;
   }
 
   spawnShotFx(
@@ -1422,16 +1622,17 @@ export class Engine3D {
       this.meleeSwingTimer = 0.22;
       this.muzzleFlashTimer = 0;
       this.muzzleAnchor.visible = false;
+      this.muzzleLight.intensity = 0;
       if (didHit) {
         this.spawnImpactBurst(to, headshot, true, eye);
       }
       return;
     }
 
-    // Sync viewmodel & camera matrices right now so muzzleAnchor matches the exact barrel tip
+    // Use already-synced muzzleAnchor position (syncCameraAndViewmodel runs every frame)
     const isSniperScoped = this.syncCameraAndViewmodel(round, settings, 0);
-    const muzzleWorld = new THREE.Vector3();
-    this.muzzleAnchor.getWorldPosition(muzzleWorld);
+    this.muzzleAnchor.getWorldPosition(this.tmpMuzzleWorld);
+    this.muzzleLight.position.copy(this.muzzleAnchor.position);
 
     const isSuppressed = weaponId === 'phantom' || weaponId === 'spectre' || weaponId === 'ghost';
     const isHeavy =
@@ -1470,174 +1671,139 @@ export class Engine3D {
     this.muzzleLight.intensity = this.muzzleLightEnabled ? (isSuppressed ? 0.95 : 3.2) * adsScale : 0;
     this.muzzleAnchor.visible = !isSniperScoped;
 
-    // Subtle rising barrel smoke wisp after firing (skipped on Low quality)
+    // Pooled rising barrel smoke wisp after firing (skipped on Low quality)
     if (!isSniperScoped && this.smokeAndDustEnabled) {
-      const smokeMat = new THREE.SpriteMaterial({
-        map: this.softGlowTex,
-        color: '#94a3b8',
-        transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
-      });
-      const smoke = new THREE.Sprite(smokeMat);
-      smoke.position.copy(muzzleWorld);
-      const startScale = isSuppressed ? 0.055 : 0.085;
-      smoke.scale.set(startScale, startScale, 1);
-      this.fxGroup.add(smoke);
-      this.smokes.push({
-        sprite: smoke,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 0.14, 0.34, (Math.random() - 0.5) * 0.14),
-        life: 0.26,
-        maxLife: 0.26,
-        startScale,
-      });
+      this.acquireSmoke(
+        this.tmpMuzzleWorld,
+        '#94a3b8',
+        isSuppressed ? 0.055 : 0.085,
+        0.22,
+        (Math.random() - 0.5) * 0.14,
+        0.34,
+        (Math.random() - 0.5) * 0.14,
+        0.26,
+      );
     }
 
     if (showTracer) {
-      const end = new THREE.Vector3(to.x, to.y, to.z);
-      const eyeVec = new THREE.Vector3(eye.x, eye.y, eye.z);
-      const eyeDist = eyeVec.distanceTo(end);
+      this.tmpShotEnd.set(to.x, to.y, to.z);
+      this.tmpShotEye.set(eye.x, eye.y, eye.z);
+      const eyeDist = this.tmpShotEye.distanceTo(this.tmpShotEnd);
 
       // Start tracer directly from the gun barrel tip (or slightly ahead of eye on point-blank wall shots)
-      const start =
-        !isSniperScoped && eyeDist > 1.25
-          ? muzzleWorld
-          : eyeVec.clone().lerp(end, 0.2).add(new THREE.Vector3(0, -0.09, 0));
+      if (!isSniperScoped && eyeDist > 1.25) {
+        this.tmpShotStart.copy(this.tmpMuzzleWorld);
+      } else {
+        this.tmpShotStart.copy(this.tmpShotEye).lerp(this.tmpShotEnd, 0.2);
+        this.tmpShotStart.y -= 0.09;
+      }
 
-      const dist = start.distanceTo(end);
+      const dist = this.tmpShotStart.distanceTo(this.tmpShotEnd);
       const duration = Math.max(0.065, Math.min(0.115, dist / 155));
       const color = headshot ? '#ff4655' : isSuppressed ? '#bae6fd' : '#ffe399';
       const thickness = headshot ? 0.019 : isHeavy ? 0.017 : 0.014;
-      this.addTracer(start, end, color, thickness, duration);
+      this.addTracer(this.tmpShotStart, this.tmpShotEnd, color, thickness, duration);
     }
 
     this.spawnImpactBurst(to, headshot, didHit, eye);
   }
 
   private spawnWallDecal(to: Vec3, eye: Vec3): void {
-    if (this.maxDecalCount <= 0) return;
-    const pos = new THREE.Vector3(to.x, to.y, to.z);
-    const toCam = new THREE.Vector3(eye.x - to.x, eye.y - to.y, eye.z - to.z);
-    if (toCam.lengthSq() < 0.01) return;
-    toCam.normalize();
+    if (this.maxDecalCount <= 0 || this.decalPool.length === 0) return;
+    this.tmpToCam.set(eye.x - to.x, eye.y - to.y, eye.z - to.z);
+    if (this.tmpToCam.lengthSq() < 0.01) return;
+    this.tmpToCam.normalize();
 
-    const mat = new THREE.MeshBasicMaterial({
-      map: this.bulletDecalTex,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const decal = new THREE.Mesh(this.decalGeo, mat);
-    decal.position.copy(pos).addScaledVector(toCam, 0.018);
+    const decal = this.decalPool[this.decalWriteIdx];
+    this.decalWriteIdx = (this.decalWriteIdx + 1) % Math.min(this.maxDecalCount, this.decalPool.length);
+    decal.position.set(to.x, to.y, to.z).addScaledVector(this.tmpToCam, 0.018);
     decal.lookAt(eye.x, eye.y, eye.z);
-    this.fxGroup.add(decal);
-    this.decals.push(decal);
-
-    while (this.decals.length > this.maxDecalCount) {
-      const oldest = this.decals.shift()!;
-      this.fxGroup.remove(oldest);
-      (oldest.material as THREE.Material).dispose();
-    }
+    decal.visible = true;
   }
 
   private spawnImpactBurst(to: Vec3, headshot: boolean, didHit: boolean, eye: Vec3): void {
-    const pos = new THREE.Vector3(to.x, to.y, to.z);
+    this.tmpShotEnd.set(to.x, to.y, to.z);
 
     if (!didHit) {
       this.spawnWallDecal(to, eye);
-      // Concrete dust puff on wall/miss hit (skipped on Low quality)
       if (this.smokeAndDustEnabled) {
-        const puffMat = new THREE.SpriteMaterial({
-          map: this.softGlowTex,
-          color: '#b8c4d4',
-          transparent: true,
-          opacity: 0.48,
-          depthWrite: false,
-        });
-        const puff = new THREE.Sprite(puffMat);
-        puff.position.copy(pos);
-        puff.scale.set(0.18, 0.18, 1);
-        this.fxGroup.add(puff);
-        this.smokes.push({
-          sprite: puff,
-          vel: new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.65, (Math.random() - 0.5) * 0.4),
-          life: 0.28,
-          maxLife: 0.28,
-          startScale: 0.18,
-        });
+        this.acquireSmoke(
+          this.tmpShotEnd,
+          '#b8c4d4',
+          0.18,
+          0.42,
+          (Math.random() - 0.5) * 0.4,
+          0.65,
+          (Math.random() - 0.5) * 0.4,
+          0.28,
+        );
       }
     }
 
-    const flashMat = new THREE.SpriteMaterial({
-      map: this.softGlowTex,
-      color: headshot ? '#ff3b4f' : didHit ? '#ffea9c' : '#d6e2f0',
-      transparent: true,
-      opacity: didHit ? 0.96 : 0.62,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const flash = new THREE.Sprite(flashMat);
-    flash.position.copy(pos);
-    const baseScale = headshot ? 0.52 : didHit ? 0.28 : 0.16;
-    flash.scale.set(baseScale, baseScale, 1);
-    this.fxGroup.add(flash);
+    const life = headshot ? 0.28 : 0.18;
 
-    // Expanding shockwave ring on hits (vivid crimson halo on headshot!)
-    let ring: THREE.Mesh | undefined;
-    if (didHit) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: headshot ? '#ff4655' : '#ffe299',
-        transparent: true,
-        opacity: headshot ? 0.92 : 0.6,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      ring = new THREE.Mesh(this.ringGeo, ringMat);
-      ring.position.copy(pos);
-      ring.lookAt(eye.x, eye.y, eye.z);
-      ring.scale.setScalar(headshot ? 0.55 : 0.35);
-      this.fxGroup.add(ring);
+    // Pooled impact flash sprite + expanding shockwave ring
+    if (this.impactPool.length > 0) {
+      const imp = this.impactPool[this.impactCursor];
+      this.impactCursor = (this.impactCursor + 1) % this.impactPool.length;
+      imp.mat.color.set(headshot ? '#ff3b4f' : didHit ? '#ffea9c' : '#d6e2f0');
+      imp.mat.opacity = didHit ? 0.96 : 0.62;
+      imp.sprite.position.copy(this.tmpShotEnd);
+      const baseScale = headshot ? 0.52 : didHit ? 0.28 : 0.16;
+      imp.sprite.scale.set(baseScale, baseScale, 1);
+      imp.sprite.visible = true;
+
+      imp.hasRing = didHit;
+      if (didHit) {
+        imp.ringMat.color.set(headshot ? '#ff4655' : '#ffe299');
+        imp.ringMat.opacity = headshot ? 0.92 : 0.6;
+        imp.ring.position.copy(this.tmpShotEnd);
+        imp.ring.lookAt(eye.x, eye.y, eye.z);
+        imp.ring.scale.setScalar(headshot ? 0.55 : 0.35);
+        imp.ring.visible = true;
+      } else {
+        imp.ring.visible = false;
+      }
+      imp.life = life;
+      imp.maxLife = life;
+      imp.headshot = headshot;
+      imp.active = true;
     }
 
-    const sparks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[] = [];
+    // Pooled kinetic sparks
     const baseSparks = headshot ? 10 : didHit ? 6 : 3;
     const sparkCount = Math.max(1, Math.round(baseSparks * this.sparkCountMult));
+    const speedMult = headshot ? 6.2 : 4.2;
     for (let i = 0; i < sparkCount; i++) {
-      const sMat = new THREE.MeshBasicMaterial({
-        color: headshot ? (i % 2 === 0 ? '#ff4655' : '#ffe09c') : didHit ? '#ffd87a' : '#cbd5e1',
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sm = new THREE.Mesh(this.sparkGeo, sMat);
-      sm.position.copy(pos);
-      const speedMult = headshot ? 6.2 : 4.2;
-      const vel = new THREE.Vector3(
+      if (this.sparkPool.length === 0) break;
+      const sp = this.sparkPool[this.sparkCursor];
+      this.sparkCursor = (this.sparkCursor + 1) % this.sparkPool.length;
+      sp.mat.color.set(
+        headshot ? (i % 2 === 0 ? '#ff4655' : '#ffe09c') : didHit ? '#ffd87a' : '#cbd5e1',
+      );
+      sp.mat.opacity = 0.95;
+      sp.mesh.position.copy(this.tmpShotEnd);
+      sp.vel.set(
         (Math.random() - 0.5) * speedMult,
         Math.random() * (headshot ? 3.8 : 2.6) + 0.6,
         (Math.random() - 0.5) * speedMult,
       );
-      sm.lookAt(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
-      this.fxGroup.add(sm);
-      sparks.push({ mesh: sm, vel });
+      sp.mesh.lookAt(
+        this.tmpShotEnd.x + sp.vel.x,
+        this.tmpShotEnd.y + sp.vel.y,
+        this.tmpShotEnd.z + sp.vel.z,
+      );
+      sp.mesh.visible = true;
+      sp.life = life;
+      sp.maxLife = life;
+      sp.active = true;
     }
-
-    const life = headshot ? 0.28 : 0.18;
-    this.impacts.push({ flash, ring, sparks, life, maxLife: life, headshot });
   }
 
   spawnEnemyTracer(from: Vec3, to: Vec3): void {
-    this.addTracer(
-      new THREE.Vector3(from.x, from.y, from.z),
-      new THREE.Vector3(to.x, to.y, to.z),
-      '#ff3344',
-      0.011,
-      0.14,
-    );
+    this.tmpShotStart.set(from.x, from.y, from.z);
+    this.tmpShotEnd.set(to.x, to.y, to.z);
+    this.addTracer(this.tmpShotStart, this.tmpShotEnd, '#ff3344', 0.011, 0.14);
   }
 
   renderFrame(round: DrillRoundEngine, settings: AppSettings, dt: number): void {
@@ -1660,8 +1826,9 @@ export class Engine3D {
       this.muzzleLight.intensity = 0;
     }
 
-    // Sync & animate live bots
-    const aliveIds = new Set<number>();
+    // Sync & animate live bots (zero per-frame Set/object allocations)
+    const aliveIds = this.tmpAliveIds;
+    aliveIds.clear();
     const showXray = settings.basic.preAimXray;
     for (const bot of round.bots) {
       if (!bot.alive) continue;
@@ -1680,18 +1847,20 @@ export class Engine3D {
       bundle.xrayGroup.visible = showXray && bundle.shape === 'humanoid';
 
       if (bundle.shape === 'humanoid') {
-        const animInput = {
-          dt,
-          velX: bot.velX,
-          velZ: bot.velZ,
-          yaw: bot.yaw,
-          hitFlashTimer: bot.hitFlashTimer,
-          lastHitZone: bot.lastHitZone,
-        };
+        const ai = this.tmpAnimInput;
+        ai.dt = dt;
+        ai.velX = bot.velX;
+        ai.velZ = bot.velZ;
+        ai.accelX = bot.accelX;
+        ai.accelZ = bot.accelZ;
+        ai.crouchRatio = bot.crouchRatio;
+        ai.yaw = bot.yaw;
+        ai.hitFlashTimer = bot.hitFlashTimer;
+        ai.lastHitZone = bot.lastHitZone;
         if (bundle.skinnedRig) {
-          animateSkinnedAgent(bundle.skinnedRig, bundle.animState, animInput);
+          animateSkinnedAgent(bundle.skinnedRig, bundle.animState, ai);
         } else if (bundle.procRig) {
-          animateProceduralBot(bundle.procRig, bundle.animState, animInput);
+          animateProceduralBot(bundle.procRig, bundle.animState, ai);
         }
       }
 
@@ -1735,17 +1904,14 @@ export class Engine3D {
       }
     }
 
-    // Sync active flash orbs
-    const activeFlashIds = new Set<number>();
+    // Sync active flash orbs (shared material)
+    aliveIds.clear();
     for (const flash of round.flashes) {
       if (flash.popped) continue;
-      activeFlashIds.add(flash.id);
+      aliveIds.add(flash.id);
       let mesh = this.flashMeshes.get(flash.id);
       if (!mesh) {
-        mesh = new THREE.Mesh(
-          this.flashGeo,
-          new THREE.MeshBasicMaterial({ color: '#fff799' }),
-        );
+        mesh = new THREE.Mesh(this.flashGeo, this.flashOrbMat);
         this.flashMeshes.set(flash.id, mesh);
         this.fxGroup.add(mesh);
       }
@@ -1753,75 +1919,77 @@ export class Engine3D {
       mesh.scale.setScalar(1 + Math.sin(flash.age * 28) * 0.25);
     }
     for (const [id, mesh] of this.flashMeshes.entries()) {
-      if (!activeFlashIds.has(id)) {
+      if (!aliveIds.has(id)) {
         this.fxGroup.remove(mesh);
         this.flashMeshes.delete(id);
       }
     }
 
-    // Step volumetric tracer streaks
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const tr = this.tracers[i];
+    // Step pooled volumetric tracers
+    for (let i = 0; i < this.tracerPool.length; i++) {
+      const tr = this.tracerPool[i];
+      if (!tr.active) continue;
       tr.life -= dt;
       if (tr.life <= 0) {
-        this.fxGroup.remove(tr.mesh);
-        (tr.mesh.material as THREE.Material).dispose();
-        this.tracers.splice(i, 1);
+        tr.active = false;
+        tr.mesh.visible = false;
       } else {
-        const t = 1 - tr.life / tr.maxLife;
-        this.updateTracerSegment(tr, t);
+        this.updateTracerSegment(tr, 1 - tr.life / tr.maxLife);
       }
     }
 
-    // Step impact bursts, shockwave rings & sparks
-    for (let i = this.impacts.length - 1; i >= 0; i--) {
-      const imp = this.impacts[i];
+    // Step pooled impact flashes & shockwave rings
+    for (let i = 0; i < this.impactPool.length; i++) {
+      const imp = this.impactPool[i];
+      if (!imp.active) continue;
       imp.life -= dt;
       if (imp.life <= 0) {
-        this.fxGroup.remove(imp.flash);
-        (imp.flash.material as THREE.Material).dispose();
-        if (imp.ring) {
-          this.fxGroup.remove(imp.ring);
-          (imp.ring.material as THREE.Material).dispose();
-        }
-        for (const sp of imp.sparks) {
-          this.fxGroup.remove(sp.mesh);
-          (sp.mesh.material as THREE.Material).dispose();
-        }
-        this.impacts.splice(i, 1);
+        imp.active = false;
+        imp.sprite.visible = false;
+        imp.ring.visible = false;
       } else {
         const ratio = imp.life / imp.maxLife;
         const progress = 1 - ratio;
-        (imp.flash.material as THREE.SpriteMaterial).opacity = ratio * ratio;
+        imp.mat.opacity = ratio * ratio;
         const sc = (imp.headshot ? 0.52 : 0.28) * (0.4 + 0.8 * ratio);
-        imp.flash.scale.set(sc, sc, 1);
-        if (imp.ring) {
+        imp.sprite.scale.set(sc, sc, 1);
+        if (imp.hasRing) {
           const rScale = (imp.headshot ? 0.6 : 0.35) + progress * (imp.headshot ? 2.1 : 1.1);
           imp.ring.scale.setScalar(rScale);
-          (imp.ring.material as THREE.MeshBasicMaterial).opacity = ratio * 0.9;
-        }
-        for (const sp of imp.sparks) {
-          sp.vel.y -= 9.5 * dt;
-          sp.mesh.position.addScaledVector(sp.vel, dt);
-          (sp.mesh.material as THREE.MeshBasicMaterial).opacity = ratio;
+          imp.ringMat.opacity = ratio * 0.9;
         }
       }
     }
 
-    // Step muzzle smoke wisps
-    for (let i = this.smokes.length - 1; i >= 0; i--) {
-      const sm = this.smokes[i];
+    // Step pooled sparks
+    for (let i = 0; i < this.sparkPool.length; i++) {
+      const sp = this.sparkPool[i];
+      if (!sp.active) continue;
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        sp.active = false;
+        sp.mesh.visible = false;
+      } else {
+        sp.vel.y -= 9.5 * dt;
+        sp.mesh.position.addScaledVector(sp.vel, dt);
+        sp.mat.opacity = sp.life / sp.maxLife;
+      }
+    }
+
+    // Step pooled muzzle smoke / wall dust puffs
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const sm = this.smokePool[i];
+      if (!sm.active) continue;
       sm.life -= dt;
       if (sm.life <= 0) {
-        this.fxGroup.remove(sm.sprite);
-        (sm.sprite.material as THREE.Material).dispose();
-        this.smokes.splice(i, 1);
+        sm.active = false;
+        sm.sprite.visible = false;
       } else {
         const t = 1 - sm.life / sm.maxLife;
         sm.sprite.position.addScaledVector(sm.vel, dt);
         const sc = sm.startScale * (1 + t * 2.2);
         sm.sprite.scale.set(sc, sc, 1);
-        (sm.sprite.material as THREE.SpriteMaterial).opacity = (1 - t) * 0.22;
+        sm.mat.opacity = (1 - t) * 0.22;
       }
     }
 
@@ -1832,6 +2000,7 @@ export class Engine3D {
     this.viewmodelRoot.visible = false;
     this.packedViewmodelRoot.visible = false;
     this.muzzleAnchor.visible = false;
+    this.muzzleLight.intensity = 0;
     this.camera.rotation.z = 0;
     this.camera.position.set(Math.sin(t * 0.16) * 5.5, 2.9, 10.5 + Math.cos(t * 0.12) * 1.5);
     this.camera.lookAt(0, 1.6, -4);
@@ -1851,34 +2020,27 @@ export class Engine3D {
       this.fxGroup.remove(mesh);
     }
     this.flashMeshes.clear();
-    for (const tr of this.tracers) {
-      this.fxGroup.remove(tr.mesh);
-      (tr.mesh.material as THREE.Material).dispose();
+    for (const tr of this.tracerPool) {
+      tr.active = false;
+      tr.mesh.visible = false;
     }
-    this.tracers = [];
-    for (const imp of this.impacts) {
-      this.fxGroup.remove(imp.flash);
-      (imp.flash.material as THREE.Material).dispose();
-      if (imp.ring) {
-        this.fxGroup.remove(imp.ring);
-        (imp.ring.material as THREE.Material).dispose();
-      }
-      for (const sp of imp.sparks) {
-        this.fxGroup.remove(sp.mesh);
-        (sp.mesh.material as THREE.Material).dispose();
-      }
+    for (const imp of this.impactPool) {
+      imp.active = false;
+      imp.sprite.visible = false;
+      imp.ring.visible = false;
     }
-    this.impacts = [];
-    for (const sm of this.smokes) {
-      this.fxGroup.remove(sm.sprite);
-      (sm.sprite.material as THREE.Material).dispose();
+    for (const sp of this.sparkPool) {
+      sp.active = false;
+      sp.mesh.visible = false;
     }
-    this.smokes = [];
-    for (const d of this.decals) {
-      this.fxGroup.remove(d);
-      (d.material as THREE.Material).dispose();
+    for (const sm of this.smokePool) {
+      sm.active = false;
+      sm.sprite.visible = false;
     }
-    this.decals = [];
+    for (const d of this.decalPool) {
+      d.visible = false;
+    }
+    this.decalWriteIdx = 0;
   }
 
   private clearGroup(group: THREE.Group): void {

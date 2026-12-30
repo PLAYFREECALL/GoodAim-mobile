@@ -44,6 +44,12 @@ export class InGameHudView {
   private killBannerTimer: number | null = null;
   private deadzoneFlashUntil = 0;
   private lastTelemetryUpdateMs = 0;
+  private lastMinimapMs = 0;
+  private lastErrorGraphMs = 0;
+  private lastShotCount = -1;
+  private lastAmmoKey = '';
+  private lastHpText = '';
+  private lastArmorText = '';
 
   private pointers = new Map<number, PointerRole>();
   private pendingUtilTap: { pointerId: number; el: HTMLElement; action: () => void } | null = null;
@@ -76,6 +82,10 @@ export class InGameHudView {
     this.playerMovable = movable;
     this.weaponDrawerOpen = false;
     this.active = true;
+    this.lastAmmoKey = '';
+    this.lastHpText = '';
+    this.lastArmorText = '';
+    this.lastShotCount = -1;
     this.clearPointers();
     this.root.classList.remove('hidden');
     window.addEventListener('pointermove', this.onWinPointerMoveBound, { passive: false });
@@ -352,22 +362,38 @@ export class InGameHudView {
       gracePill.classList.toggle('hidden', round.isReactionMode || round.rank === 'off' || round.elapsed >= 1.5);
     }
 
-    const hpEl = this.root.querySelector('#hud-hp');
-    if (hpEl) hpEl.textContent = round.playerInvincible ? '∞' : String(Math.ceil(round.playerHp));
-    const armorEl = this.root.querySelector('#hud-armor');
-    if (armorEl) armorEl.textContent = round.playerInvincible ? '∞' : String(Math.ceil(round.playerArmor));
+    const hpText = round.playerInvincible ? '∞' : String(Math.ceil(round.playerHp));
+    if (hpText !== this.lastHpText) {
+      this.lastHpText = hpText;
+      const hpEl = this.root.querySelector('#hud-hp');
+      if (hpEl) hpEl.textContent = hpText;
+    }
+    const armorText = round.playerInvincible ? '∞' : String(Math.ceil(round.playerArmor));
+    if (armorText !== this.lastArmorText) {
+      this.lastArmorText = armorText;
+      const armorEl = this.root.querySelector('#hud-armor');
+      if (armorEl) armorEl.textContent = armorText;
+    }
 
     const spec = WEAPON_SPECS[round.weapon.weaponId];
-    const ammoEl = this.root.querySelector('#hud-ammo');
-    if (ammoEl) {
-      if (round.weapon.reloading) {
-        ammoEl.innerHTML = `<span style="color:var(--val-gold);font-size:13px;">RELOAD</span>`;
-      } else if (spec.slot === 'melee') {
-        ammoEl.innerHTML = `<span style="font-size:13px;">KNIFE</span>`;
-      } else if (round.infiniteAmmo) {
-        ammoEl.innerHTML = `${round.weapon.ammo} <small style="color:var(--val-cyan);">∞</small>`;
-      } else {
-        ammoEl.innerHTML = `${round.weapon.ammo} <small>/ ${spec.reserve}</small>`;
+    const ammoKey = round.weapon.reloading
+      ? 'reload'
+      : spec.slot === 'melee'
+        ? 'knife'
+        : `${round.weapon.ammo}|${round.infiniteAmmo ? 'i' : spec.reserve}`;
+    if (ammoKey !== this.lastAmmoKey) {
+      this.lastAmmoKey = ammoKey;
+      const ammoEl = this.root.querySelector('#hud-ammo');
+      if (ammoEl) {
+        if (round.weapon.reloading) {
+          ammoEl.innerHTML = `<span style="color:var(--val-gold);font-size:13px;">RELOAD</span>`;
+        } else if (spec.slot === 'melee') {
+          ammoEl.innerHTML = `<span style="font-size:13px;">KNIFE</span>`;
+        } else if (round.infiniteAmmo) {
+          ammoEl.innerHTML = `${round.weapon.ammo} <small style="color:var(--val-cyan);">∞</small>`;
+        } else {
+          ammoEl.innerHTML = `${round.weapon.ammo} <small>/ ${spec.reserve}</small>`;
+        }
       }
     }
 
@@ -416,8 +442,16 @@ export class InGameHudView {
     const pcHint = this.root.querySelector('#hud-pc-hint');
     if (pcHint) pcHint.classList.toggle('hidden', this.input.isPointerLocked());
 
-    this.drawMinimap(round);
-    this.drawErrorGraph(round);
+    // Throttle 2D Canvas widgets to reduce CPU/compositor stalls during rapid fire
+    if (nowMs - this.lastMinimapMs >= 50) {
+      this.lastMinimapMs = nowMs;
+      this.drawMinimap(round);
+    }
+    if (round.shotsLog.length !== this.lastShotCount || nowMs - this.lastErrorGraphMs >= 90) {
+      this.lastShotCount = round.shotsLog.length;
+      this.lastErrorGraphMs = nowMs;
+      this.drawErrorGraph(round);
+    }
   }
 
   private drawMinimap(round: DrillRoundEngine): void {

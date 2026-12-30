@@ -33,12 +33,19 @@ export interface BotAnimState {
   moveBlend: number;
   flinchTimer: number;
   flinchZone: HitZone;
+  leanSide?: number;
+  leanFwd?: number;
+  stopDip?: number;
+  crouchSmooth?: number;
 }
 
 export interface BotAnimInput {
   dt: number;
   velX: number;
   velZ: number;
+  accelX?: number;
+  accelZ?: number;
+  crouchRatio?: number;
   yaw: number;
   hitFlashTimer: number;
   lastHitZone?: HitZone;
@@ -46,7 +53,9 @@ export interface BotAnimInput {
 
 const TMP_WORLD_QUAT = new THREE.Quaternion();
 const TMP_AIM_QUAT = new THREE.Quaternion();
+const TMP_DESIRED_QUAT = new THREE.Quaternion();
 const TMP_EULER = new THREE.Euler(0, 0, 0, 'YXZ');
+const STRIDE_LENGTH_METERS = 0.72; // half-cycle distance per step for grounded feet
 
 // Shared low-poly rifle geometries so dozens of bots share GPU buffers
 let sharedRifleGeos: {
@@ -164,6 +173,10 @@ export function stepBotAnimState(state: BotAnimState, input: BotAnimInput): {
   speed: number;
   localFwd: number;
   localSide: number;
+  leanSide: number;
+  leanFwd: number;
+  stopDip: number;
+  crouch: number;
   flinchWeight: number;
 } {
   const dt = Math.max(0, Math.min(0.05, input.dt));
@@ -180,7 +193,7 @@ export function stepBotAnimState(state: BotAnimState, input: BotAnimInput): {
   const flinchWeight =
     state.flinchTimer > 0 ? Math.sin((state.flinchTimer / 0.18) * Math.PI) : 0;
 
-  // Convert world velocity (velX, velZ) into bot-local space (forward = -Z, left = +X)
+  // Convert world velocity & acceleration into bot-local space (forward = -Z, left = +X)
   const fwdX = -Math.sin(input.yaw);
   const fwdZ = -Math.cos(input.yaw);
   const leftX = Math.cos(input.yaw);
@@ -189,14 +202,49 @@ export function stepBotAnimState(state: BotAnimState, input: BotAnimInput): {
   const localSide = input.velX * leftX + input.velZ * leftZ;
   const speed = Math.hypot(input.velX, input.velZ);
 
-  const targetBlend = speed > 0.2 ? Math.min(1, speed / 3.8) : 0;
-  state.moveBlend += (targetBlend - state.moveBlend) * Math.min(1, dt * 11);
+  const ax = input.accelX ?? 0;
+  const az = input.accelZ ?? 0;
+  const localAccelFwd = ax * fwdX + az * fwdZ;
+  const localAccelSide = ax * leftX + az * leftZ;
 
-  if (speed > 0.25) {
-    state.stridePhase += dt * (4.6 + speed * 1.48);
+  const targetBlend = speed > 0.15 ? Math.min(1, speed / 3.8) : 0;
+  state.moveBlend += (targetBlend - state.moveBlend) * Math.min(1, dt * 13);
+
+  // Distance-synced stride phase prevents foot skating during accel/braking/tagging
+  if (speed > 0.15) {
+    state.stridePhase += (speed * dt * Math.PI) / STRIDE_LENGTH_METERS;
   }
 
-  return { speed, localFwd, localSide, flinchWeight };
+  // Smooth inertia lean driven by BOTH sustained strafe velocity and sharp ADAD acceleration
+  const targetLeanSide = THREE.MathUtils.clamp(-localSide * 0.022 - localAccelSide * 0.0042, -0.19, 0.19);
+  const targetLeanFwd = THREE.MathUtils.clamp(localFwd * 0.014 + localAccelFwd * 0.0032, -0.14, 0.14);
+  const leanSmooth = Math.min(1, dt * 14);
+  const curLeanSide = state.leanSide ?? 0;
+  const curLeanFwd = state.leanFwd ?? 0;
+  state.leanSide = curLeanSide + (targetLeanSide - curLeanSide) * leanSmooth;
+  state.leanFwd = curLeanFwd + (targetLeanFwd - curLeanFwd) * leanSmooth;
+
+  // Counter-strafe braking knee dip when acceleration opposes current velocity
+  const velDotAccel = input.velX * ax + input.velZ * az;
+  const targetDip = speed > 0.8 && velDotAccel < -4.0 ? Math.min(0.065, -velDotAccel * 0.00055) : 0;
+  const curDip = state.stopDip ?? 0;
+  state.stopDip = curDip + (targetDip - curDip) * Math.min(1, dt * 16);
+
+  // Smooth crouch transition matching hitscan.ts crouchDrop = 0.38m
+  const targetCrouch = Math.max(0, Math.min(1, input.crouchRatio ?? 0));
+  const curCrouch = state.crouchSmooth ?? 0;
+  state.crouchSmooth = curCrouch + (targetCrouch - curCrouch) * Math.min(1, dt * 14);
+
+  return {
+    speed,
+    localFwd,
+    localSide,
+    leanSide: state.leanSide,
+    leanFwd: state.leanFwd,
+    stopDip: state.stopDip,
+    crouch: state.crouchSmooth,
+    flinchWeight,
+  };
 }
 
 /**
@@ -208,7 +256,7 @@ export function animateSkinnedAgent(
   state: BotAnimState,
   input: BotAnimInput,
 ): void {
-  const { localFwd, localSide, flinchWeight } = stepBotAnimState(state, input);
+  const { localFwd, localSide, leanSide, leanFwd, stopDip, crouch, flinchWeight } = stepBotAnimState(state, input);
   const b = rig.bones;
   const bp = rig.bindLocalPositions;
 
@@ -228,12 +276,12 @@ export function animateSkinnedAgent(
   const breath = Math.sin(state.age * 2.15 + state.seed);
   const idleSway = Math.sin(state.age * 1.05 + state.seed * 1.7);
 
-  // 1. Pelvis / Splitter root height, athletic crouch & stride bob
+  // 1. Pelvis / Splitter root height, crouch drop (0.38m hitbox sync), stop dip & stride bob
   const splitter = b[AGENT_BONE.SPLITTER];
-  splitter.position.y += -0.028 + Math.abs(s) * 0.042 * move;
+  splitter.position.y += -0.028 + Math.abs(s) * 0.042 * move - stopDip - crouch * 0.36;
   splitter.position.x += idleSway * 0.01 * (1 - move * 0.6);
 
-  // 2. Legs — athletic combat bend + stride cycle (knees ALWAYS <= 0 so shins bend backward!)
+  // 2. Legs — athletic combat bend + stride cycle + crouch knee fold (knees ALWAYS <= 0!)
   const lHip = b[AGENT_BONE.L_HIP];
   const rHip = b[AGENT_BONE.R_HIP];
   const lKnee = b[AGENT_BONE.L_KNEE];
@@ -243,22 +291,23 @@ export function animateSkinnedAgent(
 
   const strafeAbs = Math.abs(sideNorm);
   const strideFwdWeight = 1 - strafeAbs * 0.45;
-  const hipSwing = s * (0.64 * strideFwdWeight + 0.16) * fwdDir * move;
-  lHip.rotation.x = 0.14 + hipSwing;
-  rHip.rotation.x = 0.18 - hipSwing;
+  const hipSwing = s * (0.64 * strideFwdWeight + 0.16) * fwdDir * move * (1 - crouch * 0.35);
+  const dipBend = stopDip * 2.4 + crouch * 0.58;
+  lHip.rotation.x = 0.14 + hipSwing + dipBend;
+  rHip.rotation.x = 0.18 - hipSwing + dipBend * 0.92;
 
   // Lateral abduction for crisp side-to-side ADAD strafing
   lHip.rotation.z = move * (sideNorm * 0.28 * Math.max(0, c) + 0.04);
   rHip.rotation.z = move * (sideNorm * 0.28 * Math.max(0, -c) - 0.04);
 
-  lKnee.rotation.x = -0.22 - move * Math.max(0, -s * fwdDir) * 0.86;
-  rKnee.rotation.x = -0.26 - move * Math.max(0, s * fwdDir) * 0.86;
-  lFoot.rotation.x = 0.08 + move * Math.max(0, -s * fwdDir) * 0.34;
-  rFoot.rotation.x = 0.08 + move * Math.max(0, s * fwdDir) * 0.34;
+  lKnee.rotation.x = -0.22 - dipBend * 1.45 - move * Math.max(0, -s * fwdDir) * 0.86;
+  rKnee.rotation.x = -0.26 - dipBend * 1.35 - move * Math.max(0, s * fwdDir) * 0.86;
+  lFoot.rotation.x = 0.08 + dipBend * 0.5 + move * Math.max(0, -s * fwdDir) * 0.34;
+  rFoot.rotation.x = 0.08 + dipBend * 0.5 + move * Math.max(0, s * fwdDir) * 0.34;
 
   b[AGENT_BONE.PELVIS].rotation.y = s * 0.12 * move;
 
-  // 3. Tactical upper torso blading (aimed across chest toward player) + breathing + lean
+  // 3. Tactical upper torso blading + breathing + acceleration inertia lean
   const spine1 = b[AGENT_BONE.SPINE1];
   const spine2 = b[AGENT_BONE.SPINE2];
   const spine3 = b[AGENT_BONE.SPINE3];
@@ -266,14 +315,13 @@ export function animateSkinnedAgent(
   const neck = b[AGENT_BONE.NECK];
   const head = b[AGENT_BONE.HEAD];
 
-  const leanZ = THREE.MathUtils.clamp(-localSide * 0.028, -0.14, 0.14) * move;
-  spine1.rotation.set(0.06, -0.18, leanZ);
-  spine2.rotation.set(0.03 + 0.014 * breath, -0.1, leanZ * 0.4);
+  spine1.rotation.set(0.06 + leanFwd + crouch * 0.16, -0.18, leanSide);
+  spine2.rotation.set(0.03 + 0.014 * breath + leanFwd * 0.45, -0.1, leanSide * 0.42);
   spine3.rotation.set(0.016 * breath, -0.04, 0);
   spine4.rotation.set(-0.02, 0.02, 0);
   // Counter-rotate neck & head so eyes lock dead-center onto player
-  neck.rotation.set(-0.04, 0.14, 0);
-  head.rotation.set(-0.03 - 0.014 * breath, 0.16, 0);
+  neck.rotation.set(-0.04 - leanFwd * 0.4 - crouch * 0.08, 0.14, -leanSide * 0.35);
+  head.rotation.set(-0.03 - 0.014 * breath - leanFwd * 0.35 - crouch * 0.06, 0.16, -leanSide * 0.25);
 
   // 4. Arms raised into realistic two-hand rifle hold
   const rClav = b[AGENT_BONE.R_CLAVICLE];
@@ -312,15 +360,17 @@ export function animateSkinnedAgent(
     }
   }
 
-  // Keep rifle barrel locked smoothly forward (-Z in bot local space) regardless of arm angles
+  // Keep rifle barrel locked smoothly forward (-Z in bot local space) with ZERO allocations
   rig.rootBone.updateMatrixWorld(true);
   rHand.getWorldQuaternion(TMP_WORLD_QUAT);
-  const parentQuat = rig.rootBone.parent
-    ? rig.rootBone.parent.getWorldQuaternion(TMP_AIM_QUAT)
-    : TMP_AIM_QUAT.identity();
+  if (rig.rootBone.parent) {
+    rig.rootBone.parent.getWorldQuaternion(TMP_DESIRED_QUAT);
+  } else {
+    TMP_DESIRED_QUAT.identity();
+  }
   TMP_EULER.set(-0.02 + 0.02 * breath + (flinchWeight > 0 ? 0.14 * flinchWeight : 0), 0.02, 0);
-  const desiredWorldQuat = parentQuat.clone().multiply(TMP_AIM_QUAT.setFromEuler(TMP_EULER));
-  rig.rifleGroup.quaternion.copy(TMP_WORLD_QUAT.invert().multiply(desiredWorldQuat));
+  TMP_DESIRED_QUAT.multiply(TMP_AIM_QUAT.setFromEuler(TMP_EULER));
+  rig.rifleGroup.quaternion.copy(TMP_WORLD_QUAT.invert().multiply(TMP_DESIRED_QUAT));
 }
 
 /**
@@ -452,24 +502,24 @@ export function animateProceduralBot(
   state: BotAnimState,
   input: BotAnimInput,
 ): void {
-  const { localFwd, localSide, flinchWeight } = stepBotAnimState(state, input);
+  const { localFwd, localSide, leanSide, leanFwd, stopDip, crouch, flinchWeight } = stepBotAnimState(state, input);
   const move = state.moveBlend;
   const s = Math.sin(state.stridePhase);
   const fwdDir = Math.abs(localFwd) > 0.35 ? Math.sign(localFwd) : 1;
   const breath = Math.sin(state.age * 2.15 + state.seed);
+  const dipBend = stopDip * 2.4 + crouch * 0.56;
 
-  rig.pelvis.position.set(0, 0.9 + Math.abs(s) * 0.04 * move, 0);
+  rig.pelvis.position.set(0, 0.9 + Math.abs(s) * 0.04 * move - stopDip - crouch * 0.36, 0);
   rig.pelvis.rotation.set(0, s * 0.1 * move, 0);
 
-  const leanZ = THREE.MathUtils.clamp(-localSide * 0.03, -0.14, 0.14) * move;
-  rig.spine.rotation.set(0.04 + 0.018 * breath, -0.12, leanZ);
-  rig.head.rotation.set(-0.02 - 0.016 * breath, 0.12, 0);
+  rig.spine.rotation.set(0.04 + 0.018 * breath + leanFwd + crouch * 0.14, -0.12, leanSide);
+  rig.head.rotation.set(-0.02 - 0.016 * breath - leanFwd * 0.35 - crouch * 0.08, 0.12, -leanSide * 0.3);
 
-  const swing = s * 0.56 * fwdDir * move;
-  rig.leftHip.rotation.set(0.1 + swing, 0, move * (localSide > 0.4 ? 0.12 : 0.03));
-  rig.rightHip.rotation.set(0.14 - swing, 0, move * (localSide < -0.4 ? -0.12 : -0.03));
-  rig.leftKnee.rotation.set(-0.18 - move * Math.max(0, -s * fwdDir) * 0.72, 0, 0);
-  rig.rightKnee.rotation.set(-0.22 - move * Math.max(0, s * fwdDir) * 0.72, 0, 0);
+  const swing = s * 0.56 * fwdDir * move * (1 - crouch * 0.3);
+  rig.leftHip.rotation.set(0.1 + swing + dipBend, 0, move * (localSide > 0.4 ? 0.14 : 0.03));
+  rig.rightHip.rotation.set(0.14 - swing + dipBend * 0.92, 0, move * (localSide < -0.4 ? -0.14 : -0.03));
+  rig.leftKnee.rotation.set(-0.18 - dipBend * 1.4 - move * Math.max(0, -s * fwdDir) * 0.72, 0, 0);
+  rig.rightKnee.rotation.set(-0.22 - dipBend * 1.3 - move * Math.max(0, s * fwdDir) * 0.72, 0, 0);
 
   rig.rightShoulder.rotation.set(0.88 + s * 0.04 * move, -0.08, 0.12);
   rig.leftShoulder.rotation.set(0.8 - s * 0.04 * move, 0.25, -0.25);
