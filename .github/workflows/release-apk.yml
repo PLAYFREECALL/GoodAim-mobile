@@ -1,0 +1,90 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies & build web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx cap sync android
+
+      - name: Build Android Debug APK
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew -p android assembleDebug
+
+      - name: Prepare APK artifact
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          APK_NAME="GoodAimValm-${TAG}-debug.apk"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+
+      - name: Create GitHub Release & upload APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          cat > release_notes.md <<EOF
+          ## GoodAim Valm $TAG
+
+          Fan-made, non-profit VALORANT Mobile tactical aim trainer powered by the openVaim 128-tick simulation core.
+
+          ### Downloads
+          - **Android APK:** Download \`$APK\` below and install on Android.
+          - **Web / iOS (Safari):** Play 24/7 at https://playfreecall.github.io/GoodAim-mobile/ (tap Share -> Add to Home Screen on iOS for fullscreen).
+
+          ### Key Features
+          - **90Hz / 120Hz / 144Hz Display Unlock** + sub-ms frame pacer + live \`FPS · ms\` HUD telemetry
+          - **Edge-to-Edge Immersive Fullscreen** + \`DisplayCutout\` notch safe-area insets
+          - **Two-Tier Tactical Combat Haptics** (weapon-weighted gunfire recoil, headshot double-tick, kill confirm, reload lock)
+          - **Sustained Performance Mode & High-Sampling Gyro** + live measured Hz readout
+          - **Hardware Tier Auto-Classifier & Real 3D Quality Scaling** (\`LOW / MEDIUM / HIGH / ULTRA\`)
+          - **Tactical Result Share Card** (\`1600×900\` PNG export to Android Gallery / Web Share)
+          EOF
+          sed -i 's/^          //' release_notes.md
+          gh release delete "$TAG" -y 2>/dev/null || true
+          gh release create "$TAG" "$APK" \
+            --title "GoodAim Valm $TAG (Android APK + Web/iOS)" \
+            --notes-file release_notes.md
