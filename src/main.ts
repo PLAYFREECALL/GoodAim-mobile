@@ -11,6 +11,8 @@ import { enterWebFullscreen, isIosBrowserTab, toggleWebFullscreen } from '@input
 import { SoundEngine } from '@render/audio';
 import { Engine3D } from '@render/engine3d';
 import { BUILTIN_SCENARIOS } from '@scenarios/builtin';
+import { buildCustomScenario, type CustomDrillSpec } from '@scenarios/customBuilder';
+import { buildDailyChallenge } from '@scenarios/dailyChallenge';
 import { parseOpenVaimScenarioJson } from '@scenarios/importer';
 import { DrillRoundEngine, type RoundConfigOverride } from '@sim/round';
 import { computeBenchmarkGrade } from '@sim/rulesets/drills';
@@ -18,10 +20,11 @@ import { WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { ScenarioEntry } from '@sim/types';
 import { AssetPackStore } from '@state/assetPackStore';
 import { SettingsStore, type PlaylistItem } from '@state/settings';
+import { CustomDrillModalView } from '@ui/customDrillModal';
 import { HudEditorView } from '@ui/hudEditor';
 import { InGameHudView } from '@ui/ingameHud';
 import { LobbyView } from '@ui/lobby';
-import { ResultsView } from '@ui/resultsScreen';
+import { ResultsView, type WarmupProgressInfo } from '@ui/resultsScreen';
 import { SettingsModalView } from '@ui/settingsModal';
 
 async function initNativeMobileChrome(): Promise<void> {
@@ -42,7 +45,8 @@ async function initNativeMobileChrome(): Promise<void> {
 class GoodAimApp {
   private store = new SettingsStore();
   private packStore = new AssetPackStore();
-  private scenarios: ScenarioEntry[] = [...BUILTIN_SCENARIOS];
+  private importedScenarios: ScenarioEntry[] = [];
+  private scenarios: ScenarioEntry[] = [];
 
   private gameCanvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   private crosshairCanvas = document.getElementById('crosshair-canvas') as HTMLCanvasElement;
@@ -57,6 +61,7 @@ class GoodAimApp {
 
   private lobbyView: LobbyView;
   private settingsView: SettingsModalView;
+  private customBuilderView: CustomDrillModalView;
   private hudEditorView: HudEditorView;
   private hudView: InGameHudView;
   private resultsView: ResultsView;
@@ -65,6 +70,9 @@ class GoodAimApp {
   private lastScenario: ScenarioEntry = BUILTIN_SCENARIOS[0];
   private lastOverride: RoundConfigOverride = {};
   private playlistQueue: PlaylistItem[] = [];
+  private activePlaylistId: string | null = null;
+  private playlistTotalCount = 0;
+  private playlistStageIndex = 0;
 
   private hitMarkerTimer = 0;
   private hitMarkerHeadshot = false;
@@ -74,6 +82,8 @@ class GoodAimApp {
   private returnToRoundAfterOverlay = false;
 
   constructor() {
+    this.scenarios = this.buildScenarioCatalog();
+
     this.input = new UnifiedInputController(
       () => this.store.get().sensitivity,
       () => this.activeRound?.getZoom() ?? 1.0,
@@ -88,10 +98,18 @@ class GoodAimApp {
       {
         onStartScenario: (entry, override) => {
           void enterWebFullscreen();
-          this.playlistQueue = [];
+          this.clearPlaylistState();
           this.startRound(entry, override);
         },
+        onStartDailyChallenge: () => this.startDailyChallenge(),
         onStartPlaylist: (playlistId) => this.startPlaylist(playlistId),
+        onOpenCustomBuilder: (editId) => {
+          const existing = editId
+            ? this.store.get().customDrills?.find((d) => d.id === editId)
+            : undefined;
+          this.customBuilderView.open(existing);
+        },
+        onDeleteCustomDrill: (id) => this.deleteCustomDrill(id),
         onOpenSettings: (tab) => {
           this.returnToRoundAfterOverlay = false;
           this.settingsView.open(tab ?? 'basic');
@@ -102,6 +120,17 @@ class GoodAimApp {
         },
         onImportScenarioJson: (text) => this.importScenario(text),
         onToggleFullscreen: () => this.handleToggleWebFullscreen(),
+        onToast: (msg) => this.toast(msg),
+      },
+    );
+
+    this.customBuilderView = new CustomDrillModalView(
+      document.getElementById('custom-builder-root')!,
+      this.store,
+      {
+        onSaveOnly: (spec) => this.saveCustomDrill(spec, false),
+        onSaveAndPlay: (spec) => this.saveCustomDrill(spec, true),
+        onToast: (msg) => this.toast(msg),
       },
     );
 
@@ -187,6 +216,7 @@ class GoodAimApp {
         },
         onHapticTap: () => this.haptics.tap(),
         onToggleFullscreen: () => this.handleToggleWebFullscreen(),
+        onToggleGyroTouchLock: () => this.toggleGyroTouchLock(),
       },
     );
 
@@ -197,6 +227,7 @@ class GoodAimApp {
         onPlayAgain: () => this.startRound(this.lastScenario, this.lastOverride),
         onBackLobby: () => this.exitToLobby(),
         onNextPlaylistItem: () => this.advancePlaylist(),
+        onPlayRecommended: (scenarioId) => this.startRecommendedScenario(scenarioId),
         onToast: (msg) => this.toast(msg),
       },
     );
@@ -228,6 +259,87 @@ class GoodAimApp {
     requestAnimationFrame((now) => this.tick(now));
   }
 
+  private buildScenarioCatalog(): ScenarioEntry[] {
+    const savedCustom = (this.store.get().customDrills ?? []).map((spec) => buildCustomScenario(spec));
+    return [...savedCustom, ...this.importedScenarios, ...BUILTIN_SCENARIOS];
+  }
+
+  private refreshScenarios(selectId?: string): void {
+    this.scenarios = this.buildScenarioCatalog();
+    this.lobbyView.setScenarios(this.scenarios, selectId);
+  }
+
+  private clearPlaylistState(): void {
+    this.playlistQueue = [];
+    this.activePlaylistId = null;
+    this.playlistTotalCount = 0;
+    this.playlistStageIndex = 0;
+  }
+
+  private saveCustomDrill(spec: CustomDrillSpec, startNow: boolean): void {
+    this.store.saveCustomDrill(spec);
+    this.refreshScenarios(spec.id);
+    const isTh = this.store.get().basic.language === 'th';
+    this.toast(isTh ? `บันทึกด่าน "${spec.name}" แล้ว!` : `Saved custom drill "${spec.name}"!`);
+    if (startNow) {
+      const entry = this.scenarios.find((s) => s.item.id === spec.id);
+      if (entry) {
+        void enterWebFullscreen();
+        this.clearPlaylistState();
+        this.startRound(entry, {});
+      }
+    }
+  }
+
+  private deleteCustomDrill(id: string): void {
+    this.store.deleteCustomDrill(id);
+    this.refreshScenarios();
+    const isTh = this.store.get().basic.language === 'th';
+    this.toast(isTh ? 'ลบด่านที่สร้างเองแล้ว' : 'Deleted custom drill');
+  }
+
+  private startDailyChallenge(): void {
+    void enterWebFullscreen();
+    this.clearPlaylistState();
+    const daily = buildDailyChallenge(this.scenarios);
+    const isTh = this.store.get().basic.language === 'th';
+    this.toast(
+      isTh
+        ? `ภารกิจประจำวัน ${daily.dateKey} (${daily.seedLabel})`
+        : `Daily Challenge ${daily.dateKey} (${daily.seedLabel})`,
+    );
+    this.startRound(daily.entry, {
+      customSeed: daily.seed,
+      dailyDateKey: daily.dateKey,
+    });
+  }
+
+  private startRecommendedScenario(scenarioId: string): void {
+    const entry = this.scenarios.find((s) => s.item.id === scenarioId);
+    if (!entry) {
+      this.exitToLobby();
+      return;
+    }
+    this.clearPlaylistState();
+    this.startRound(entry, {});
+  }
+
+  private toggleGyroTouchLock(): void {
+    if (!this.activeRound || !this.activeRound.isGyroOnlyMode) return;
+    this.activeRound.gyroTouchLock = !this.activeRound.gyroTouchLock;
+    this.input.setTouchLookScale(this.activeRound.gyroTouchLock ? 0 : 0.15);
+    const isTh = this.store.get().basic.language === 'th';
+    this.toast(
+      this.activeRound.gyroTouchLock
+        ? isTh
+          ? 'ล็อกการปัดนิ้ว — ใช้ Gyroscope ล้วน'
+          : 'Touch look locked — Pure Gyro mode'
+        : isTh
+          ? 'เปิดปัดนิ้วช่วย 15% + Gyroscope'
+          : 'Touch assist 15% + Gyroscope enabled',
+    );
+  }
+
   private handleToggleWebFullscreen(): void {
     if (isIosBrowserTab()) {
       this.toast(
@@ -255,6 +367,9 @@ class GoodAimApp {
     const pl = this.store.get().playlists.find((p) => p.id === playlistId);
     if (!pl || pl.items.length === 0) return;
     this.playlistQueue = [...pl.items];
+    this.activePlaylistId = playlistId;
+    this.playlistTotalCount = pl.items.length;
+    this.playlistStageIndex = 0;
     this.toast(`Playlist: ${pl.name} (${pl.items.length} drills)`);
     this.advancePlaylist();
   }
@@ -262,6 +377,7 @@ class GoodAimApp {
   private advancePlaylist(): void {
     const next = this.playlistQueue.shift();
     if (!next) {
+      this.clearPlaylistState();
       this.exitToLobby();
       return;
     }
@@ -270,10 +386,12 @@ class GoodAimApp {
       this.advancePlaylist();
       return;
     }
+    this.playlistStageIndex++;
     const b = this.store.get().basic;
     this.startRound(entry, {
       rank: next.rank,
       weapon: next.weapon,
+      duration: next.duration,
       infiniteAmmo: b.infiniteAmmo,
       recoilEnabled: b.recoilEnabled,
       playerInvincible: b.playerInvincible,
@@ -283,10 +401,10 @@ class GoodAimApp {
   private importScenario(jsonText: string): void {
     try {
       const entry = parseOpenVaimScenarioJson(jsonText);
-      const existingIdx = this.scenarios.findIndex((s) => s.item.id === entry.item.id);
-      if (existingIdx >= 0) this.scenarios[existingIdx] = entry;
-      else this.scenarios.unshift(entry);
-      this.lobbyView.setScenarios(this.scenarios, entry.item.id);
+      const existingIdx = this.importedScenarios.findIndex((s) => s.item.id === entry.item.id);
+      if (existingIdx >= 0) this.importedScenarios[existingIdx] = entry;
+      else this.importedScenarios.unshift(entry);
+      this.refreshScenarios(entry.item.id);
       this.toast(`Imported: ${entry.item.name}`);
     } catch (err) {
       this.toast(`Import failed: ${err instanceof Error ? err.message : 'Invalid JSON'}`);
@@ -296,7 +414,9 @@ class GoodAimApp {
   private startRound(entry: ScenarioEntry, override: RoundConfigOverride): void {
     this.sound.unlock();
     this.haptics.tap();
-    if (this.store.get().sensitivity.gyro.mode !== 'off') {
+    const needsGyro =
+      this.store.get().sensitivity.gyro.mode !== 'off' || Boolean(entry.scene.doc.rules.gyroOnlyMode);
+    if (needsGyro) {
       void this.input.gyro.enable();
     }
 
@@ -380,9 +500,36 @@ class GoodAimApp {
           this.toast(isTh ? `ช้าเกินเวลา (${ms}ms)` : `TOO SLOW (>${ms}ms)`);
         }
       },
+      onVanishMiss: () => {
+        this.sound.playVanishWhoosh();
+        const isTh = this.store.get().basic.language === 'th';
+        this.toast(isTh ? 'พลาด! บอทหลบหายไปแล้ว' : 'MISSED! Target vanished');
+      },
+      onRhythmBeat: (_idx, accent) => {
+        this.sound.playMetronomeTick(accent);
+      },
+      onSpikeBeep: (urgent) => {
+        this.sound.playSpikeBeep(urgent);
+      },
+      onSpikeStateChange: (state) => {
+        const isTh = this.store.get().basic.language === 'th';
+        if (state === 'defusing') {
+          this.toast(isTh ? 'เคลียร์บอทหมดแล้ว! กำลังกู้ Spike...' : 'Site clear! Defusing Spike...');
+        } else if (state === 'defused') {
+          this.toast(isTh ? 'กู้ Spike สำเร็จ! +3,000' : 'SPIKE DEFUSED! +3,000');
+        } else if (state === 'defended') {
+          this.toast(isTh ? 'กัน Spike สำเร็จครบ 45 วิ! +3,000' : 'SPIKE DEFENDED! +3,000');
+        } else if (state === 'detonated') {
+          this.toast(isTh ? 'Spike ระเบิดแล้ว!' : 'SPIKE DETONATED!');
+        }
+      },
       onRoundComplete: (result) => {
         if (document.pointerLockElement) document.exitPointerLock();
+        this.input.setTouchLookScale(1.0);
         const isNewBest = this.store.recordScore(result.scenarioId, result.rank, result.score);
+        if (result.dailyDateKey) {
+          this.store.recordDailyScore(result.dailyDateKey, result.score);
+        }
         const grade = computeBenchmarkGrade(result);
         const baselineStats = this.store.recordRunHistory(result.scenarioId, result.rank, {
           timestamp: Date.now(),
@@ -403,17 +550,49 @@ class GoodAimApp {
         this.flashOverlay.style.opacity = '0';
         this.damageOverlay.style.opacity = '0';
         this.clearCrosshair();
-        this.resultsView.show(result, isNewBest, this.playlistQueue.length, baselineStats);
+
+        const warmupProgress: WarmupProgressInfo | undefined =
+          this.activePlaylistId === 'warmup-daily' && this.playlistTotalCount > 0
+            ? {
+                stageIndex: this.playlistStageIndex,
+                totalStages: this.playlistTotalCount,
+                readinessPct: Math.min(
+                  100,
+                  Math.round((this.playlistStageIndex / this.playlistTotalCount) * 100),
+                ),
+              }
+            : undefined;
+
+        this.resultsView.show(
+          result,
+          isNewBest,
+          this.playlistQueue.length,
+          baselineStats,
+          warmupProgress,
+        );
       },
     });
 
-    this.hudView.show(this.activeRound.weapon.weaponId, this.activeRound.playerMovable);
+    // Apply Gyro-Only touch look attenuation/lock if active
+    if (this.activeRound.isGyroOnlyMode) {
+      this.input.setTouchLookScale(this.activeRound.gyroTouchLock ? 0 : 0.15);
+    } else {
+      this.input.setTouchLookScale(1.0);
+    }
+
+    const warmupBadge =
+      this.activePlaylistId === 'warmup-daily' && this.playlistTotalCount > 0
+        ? `WARMUP ${Math.round(((this.playlistStageIndex - 1) / this.playlistTotalCount) * 100)}% (${this.playlistStageIndex}/${this.playlistTotalCount})`
+        : '';
+
+    this.hudView.show(this.activeRound.weapon.weaponId, this.activeRound.playerMovable, warmupBadge);
   }
 
   private exitToLobby(): void {
     if (document.pointerLockElement) document.exitPointerLock();
     this.activeRound = null;
-    this.playlistQueue = [];
+    this.clearPlaylistState();
+    this.input.setTouchLookScale(1.0);
     this.input.resetInputs();
     this.hudView.hide();
     this.resultsView.hide();

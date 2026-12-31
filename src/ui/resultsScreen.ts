@@ -9,13 +9,20 @@ export interface ResultsCallbacks {
   onPlayAgain: () => void;
   onBackLobby: () => void;
   onNextPlaylistItem?: () => void;
+  onPlayRecommended?: (scenarioId: string) => void;
   onToast?: (msg: string) => void;
+}
+
+export interface WarmupProgressInfo {
+  stageIndex: number; // 1-based completed stage
+  totalStages: number;
+  readinessPct: number; // 0..100
 }
 
 /**
  * Post-Round Results Screen with VALORANT Benchmark Grade (IRON -> RADIANT),
- * Personal Baseline Delta & progress history, openVaim-style Position Map Replay,
- * Tactical Result Share Card (Save PNG / Gallery / Share), and 5-second Playlist Auto-Next.
+ * Personal Baseline Delta & progress history, Adaptive Smart Coach (AimX style),
+ * Warm-Up Readiness Bar (0% -> 100%), openVaim Position Map Replay, and Result Share Card.
  */
 export class ResultsView {
   private root: HTMLElement;
@@ -38,6 +45,7 @@ export class ResultsView {
     isNewBest: boolean,
     playlistRemaining = 0,
     baselineStats?: ScenarioBaselineStats,
+    warmupProgress?: WarmupProgressInfo,
   ): void {
     this.stopTimers();
     this.replayPlaying = true;
@@ -45,6 +53,7 @@ export class ResultsView {
     this.root.classList.remove('hidden');
 
     const lang = this.store.get().basic.language;
+    const isTh = lang === 'th';
     const best = this.store.getBestScore(result.scenarioId, result.rank);
     const grade = computeBenchmarkGrade(result);
     const stats = baselineStats ?? this.store.getBaselineStats(result.scenarioId, result.rank);
@@ -58,10 +67,10 @@ export class ResultsView {
         const color = faster ? 'var(--val-cyan)' : 'var(--val-red)';
         baselineHtml = `
           <span style="color:${color};font-weight:800;">
-            ${faster ? `${diffMs}ms (${lang === 'th' ? 'เร็วกว่า Baseline!' : 'faster vs Baseline!'})` : `+${diffMs}ms (${lang === 'th' ? 'ช้ากว่า Baseline' : 'slower vs Baseline'})`}
+            ${faster ? `${diffMs}ms (${isTh ? 'เร็วกว่า Baseline!' : 'faster vs Baseline!'})` : `+${diffMs}ms (${isTh ? 'ช้ากว่า Baseline' : 'slower vs Baseline'})`}
           </span>
           <span style="color:var(--text-muted);margin-left:6px;">
-            • Baseline: ${stats.baseline.avgReactionMs}ms • ${lang === 'th' ? 'เร็วสุด' : 'Best'}: ${stats.bestReactionMs > 0 ? `${stats.bestReactionMs}ms` : '—'}
+            • Baseline: ${stats.baseline.avgReactionMs}ms • ${isTh ? 'เร็วสุด' : 'Best'}: ${stats.bestReactionMs > 0 ? `${stats.bestReactionMs}ms` : '—'}
           </span>
         `;
       } else if (stats.baseline.score > 0) {
@@ -70,15 +79,15 @@ export class ResultsView {
         const color = up ? 'var(--val-cyan)' : 'var(--val-red)';
         baselineHtml = `
           <span style="color:${color};font-weight:800;">
-            ${up ? `+${pct}%` : `${pct}%`} ${lang === 'th' ? 'เทียบ Baseline' : 'vs Baseline'}
+            ${up ? `+${pct}%` : `${pct}%`} ${isTh ? 'เทียบ Baseline' : 'vs Baseline'}
           </span>
           <span style="color:var(--text-muted);margin-left:6px;">
-            • Baseline: ${stats.baseline.score.toLocaleString()} (${stats.totalRuns} ${lang === 'th' ? 'รอบ' : 'runs'})
+            • Baseline: ${stats.baseline.score.toLocaleString()} (${stats.totalRuns} ${isTh ? 'รอบ' : 'runs'})
           </span>
         `;
       }
     } else {
-      baselineHtml = `<span class="inline-ico" style="color:var(--val-gold);font-weight:700;">${ICONS.star}<span>${lang === 'th' ? 'บันทึกเป็น Personal Baseline แรกของด่านนี้แล้ว' : 'Saved as your initial Personal Baseline'}</span></span>`;
+      baselineHtml = `<span class="inline-ico" style="color:var(--val-gold);font-weight:700;">${ICONS.star}<span>${isTh ? 'บันทึกเป็น Personal Baseline แรกของด่านนี้แล้ว' : 'Saved as your initial Personal Baseline'}</span></span>`;
     }
 
     // Mini recent-runs progress bars (up to 8 runs)
@@ -90,7 +99,7 @@ export class ResultsView {
     const barsHtml =
       recent.length > 1
         ? `
-      <div style="display:flex;align-items:flex-end;gap:4px;height:30px;margin-top:4px;" title="${lang === 'th' ? 'กราฟพัฒนาการรอบล่าสุด' : 'Recent runs progress'}">
+      <div style="display:flex;align-items:flex-end;gap:4px;height:30px;margin-top:4px;" title="${isTh ? 'กราฟพัฒนาการรอบล่าสุด' : 'Recent runs progress'}">
         ${recent
           .map((r, i) => {
             const val = result.isReactionMode ? Math.max(60, 750 - (r.avgReactionMs || 700)) : r.score;
@@ -102,6 +111,63 @@ export class ResultsView {
           })
           .join('')}
       </div>`
+        : '';
+
+    const warmupHtml = warmupProgress
+      ? `
+        <div class="warmup-progress-card">
+          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;margin-bottom:4px;">
+            <span style="color:var(--val-cyan);">${isTh ? `FULL WARM-UP READINESS (${warmupProgress.stageIndex}/${warmupProgress.totalStages})` : `FULL WARM-UP READINESS (${warmupProgress.stageIndex}/${warmupProgress.totalStages})`}</span>
+            <span style="color:${warmupProgress.readinessPct >= 100 ? 'var(--val-gold)' : '#fff'};">${warmupProgress.readinessPct}%${warmupProgress.readinessPct >= 100 ? (isTh ? ' พร้อมลงแรงก์!' : ' READY!') : ''}</span>
+          </div>
+          <div class="warmup-bar-track"><div class="warmup-bar-fill" style="width:${warmupProgress.readinessPct}%;"></div></div>
+        </div>`
+      : '';
+
+    const extraChips: string[] = [];
+    if (result.spikeOutcome) {
+      const won = result.spikeOutcome === 'defused' || result.spikeOutcome === 'defended';
+      extraChips.push(
+        `<span class="mode-meta-chip" style="border-color:${won ? 'var(--val-cyan)' : 'var(--val-red)'};color:${won ? 'var(--val-cyan)' : 'var(--val-red)'};">SPIKE: ${result.spikeOutcome.toUpperCase()}</span>`,
+      );
+    }
+    if (result.rhythmBpm && result.rhythmBpm > 0) {
+      const onBeatPct =
+        result.rhythmTotalHits && result.rhythmTotalHits > 0
+          ? Math.round(((result.rhythmOnBeatHits ?? 0) / result.rhythmTotalHits) * 100)
+          : 0;
+      extraChips.push(
+        `<span class="mode-meta-chip" style="border-color:#c084fc;color:#c084fc;">${result.rhythmBpm} BPM • ON-BEAT ${onBeatPct}%</span>`,
+      );
+    }
+    if (result.vanishMisses !== undefined) {
+      extraChips.push(
+        `<span class="mode-meta-chip" style="border-color:var(--val-gold);color:var(--val-gold);">ESCAPED: ${result.vanishMisses}</span>`,
+      );
+    }
+    if (result.overshootPct !== undefined && result.undershootPct !== undefined) {
+      extraChips.push(
+        `<span class="mode-meta-chip">OVERSHOOT ${result.overshootPct}% / UNDERSHOOT ${result.undershootPct}%</span>`,
+      );
+    }
+    if (result.dailyDateKey) {
+      extraChips.push(
+        `<span class="mode-meta-chip" style="border-color:var(--val-gold);color:var(--val-gold);">DAILY ${result.dailyDateKey}</span>`,
+      );
+    }
+
+    const hint = result.adaptiveHint;
+    const adaptiveHtml =
+      hint && !warmupProgress
+        ? `
+        <div class="adaptive-coach-card">
+          <div class="adaptive-coach-left">
+            <div class="adaptive-coach-kicker">${ICONS.aiSpark}<span>${isTh ? 'โค้ชอัจฉริยะแนะนำด่านถัดไป (ADAPTIVE COACH)' : 'ADAPTIVE COACH NEXT STEP'}</span></div>
+            <div class="adaptive-coach-title">${isTh ? hint.titleTh : hint.titleEn}</div>
+            <div class="adaptive-coach-reason">${isTh ? hint.reasonTh : hint.reasonEn}</div>
+          </div>
+          <button class="btn-secondary btn-teal" id="res-adaptive-btn" style="white-space:nowrap;">${isTh ? 'ฝึกด่านนี้ต่อ →' : 'Train Next →'}</button>
+        </div>`
         : '';
 
     const statBoxes = result.isReactionMode
@@ -163,6 +229,10 @@ export class ResultsView {
           </div>
         </div>
 
+        ${warmupHtml}
+
+        ${extraChips.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:6px;">${extraChips.join('')}</div>` : ''}
+
         <div style="font-size:11px;background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);padding:6px 10px;">
           <div>${baselineHtml}</div>
           ${barsHtml}
@@ -172,6 +242,8 @@ export class ResultsView {
           ${statBoxes}
         </div>
 
+        ${adaptiveHtml}
+
         <div class="replay-wrap">
           <canvas class="replay-canvas" id="res-replay-canvas" width="220" height="180"></canvas>
           <div style="display:flex;flex-direction:column;gap:8px;">
@@ -179,7 +251,7 @@ export class ResultsView {
               Position Map Replay (10Hz)
             </div>
             <div style="font-size:11px;color:var(--text-muted);">
-              ${lang === 'th' ? 'จุดเขียว = ผู้เล่น | จุดแดง = บอท | เส้น = จังหวะยิง' : 'Cyan = Player | Red = Bots | Lines = Shots'}
+              ${isTh ? 'จุดเขียว = ผู้เล่น | จุดแดง = บอท | เส้น = จังหวะยิง' : 'Cyan = Player | Red = Bots | Lines = Shots'}
               ${result.flashesDodged + result.flashesBlinded > 0 ? `<br/>Anti-Flash Dodged: <b style="color:var(--val-cyan);">${result.flashesDodged}</b> / Blinded: ${result.flashesBlinded}` : ''}
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -189,8 +261,8 @@ export class ResultsView {
             <div style="display:flex;gap:7px;margin-top:6px;flex-wrap:wrap;">
               <button class="btn-primary" id="res-again-btn">${t(lang, 'playAgain')}</button>
               <button class="btn-secondary" id="res-lobby-btn">${t(lang, 'backLobby')}</button>
-              <button class="btn-secondary btn-ico" id="res-save-card-btn" title="${lang === 'th' ? 'บันทึกภาพการ์ดสรุปผล PNG' : 'Save Tactical Result Card PNG'}">${ICONS.imageSave}<span>${lang === 'th' ? 'บันทึกการ์ด PNG' : 'Save PNG'}</span></button>
-              <button class="btn-secondary btn-ico" id="res-share-card-btn" title="${lang === 'th' ? 'แชร์การ์ดสรุปผล' : 'Share Result Card'}">${ICONS.share}<span>${lang === 'th' ? 'แชร์ผล' : 'Share'}</span></button>
+              <button class="btn-secondary btn-ico" id="res-save-card-btn" title="${isTh ? 'บันทึกภาพการ์ดสรุปผล PNG' : 'Save Tactical Result Card PNG'}">${ICONS.imageSave}<span>${isTh ? 'บันทึกการ์ด PNG' : 'Save PNG'}</span></button>
+              <button class="btn-secondary btn-ico" id="res-share-card-btn" title="${isTh ? 'แชร์การ์ดสรุปผล' : 'Share Result Card'}">${ICONS.share}<span>${isTh ? 'แชร์ผล' : 'Share'}</span></button>
               ${
                 playlistRemaining > 0
                   ? `<button class="btn-primary" id="res-next-btn" style="background:var(--val-cyan);color:#0f1923;">NEXT (<span id="res-countdown">5</span>s)</button>`
@@ -222,17 +294,17 @@ export class ResultsView {
         );
         if (outcome === 'gallery') {
           this.callbacks.onToast?.(
-            lang === 'th'
+            isTh
               ? 'บันทึกการ์ดลงคลังภาพ (Pictures/GoodAimValm) แล้ว!'
               : 'Saved card to Gallery (Pictures/GoodAimValm)!',
           );
         } else if (outcome === 'shared') {
-          this.callbacks.onToast?.(lang === 'th' ? 'แชร์การ์ดสรุปผลสำเร็จ!' : 'Shared Tactical Result Card!');
+          this.callbacks.onToast?.(isTh ? 'แชร์การ์ดสรุปผลสำเร็จ!' : 'Shared Tactical Result Card!');
         } else if (outcome === 'downloaded') {
-          this.callbacks.onToast?.(lang === 'th' ? 'ดาวน์โหลดไฟล์ PNG การ์ดสรุปผลแล้ว!' : 'Downloaded Tactical Result Card PNG!');
+          this.callbacks.onToast?.(isTh ? 'ดาวน์โหลดไฟล์ PNG การ์ดสรุปผลแล้ว!' : 'Downloaded Tactical Result Card PNG!');
         }
       } catch {
-        this.callbacks.onToast?.(lang === 'th' ? 'ไม่สามารถบันทึกการ์ดได้' : 'Failed to export result card');
+        this.callbacks.onToast?.(isTh ? 'ไม่สามารถบันทึกการ์ดได้' : 'Failed to export result card');
       }
     };
 
@@ -241,6 +313,13 @@ export class ResultsView {
     });
     this.root.querySelector('#res-share-card-btn')?.addEventListener('click', () => {
       void handleCardExport('share');
+    });
+
+    this.root.querySelector('#res-adaptive-btn')?.addEventListener('click', () => {
+      if (hint) {
+        this.hide();
+        this.callbacks.onPlayRecommended?.(hint.recommendedScenarioId);
+      }
     });
 
     this.root.querySelector('#res-again-btn')?.addEventListener('click', () => {

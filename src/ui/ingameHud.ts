@@ -18,6 +18,7 @@ export interface InGameHudCallbacks {
   onRequestPointerLock: () => void;
   onHapticTap?: () => void;
   onToggleFullscreen?: () => void;
+  onToggleGyroTouchLock?: () => void;
 }
 
 type PointerRole = 'joystick' | 'aim' | 'fireRight' | 'fireLeft' | 'jump' | 'crouch';
@@ -38,6 +39,7 @@ export class InGameHudView {
 
   private active = false;
   private playerMovable = true;
+  private warmupBadge = '';
   private weaponDrawerOpen = false;
   private primaryWeapon: WeaponId = 'vandal';
   private secondaryWeapon: WeaponId = 'classic';
@@ -50,6 +52,10 @@ export class InGameHudView {
   private lastAmmoKey = '';
   private lastHpText = '';
   private lastArmorText = '';
+  private lastSpikeText = '';
+  private lastRhythmText = '';
+  private lastVanishText = '';
+  private lastGyroText = '';
 
   private pointers = new Map<number, PointerRole>();
   private pendingUtilTap: { pointerId: number; el: HTMLElement; action: () => void } | null = null;
@@ -75,16 +81,21 @@ export class InGameHudView {
     this.onWinPointerUpBound = this.handleWindowPointerUp.bind(this);
   }
 
-  show(initialWeapon: WeaponId, movable = true): void {
+  show(initialWeapon: WeaponId, movable = true, warmupBadge = ''): void {
     const spec = WEAPON_SPECS[initialWeapon];
     if (spec.slot === 'primary') this.primaryWeapon = initialWeapon;
     else if (spec.slot === 'secondary') this.secondaryWeapon = initialWeapon;
     this.playerMovable = movable;
+    this.warmupBadge = warmupBadge;
     this.weaponDrawerOpen = false;
     this.active = true;
     this.lastAmmoKey = '';
     this.lastHpText = '';
     this.lastArmorText = '';
+    this.lastSpikeText = '';
+    this.lastRhythmText = '';
+    this.lastVanishText = '';
+    this.lastGyroText = '';
     this.lastShotCount = -1;
     this.clearPointers();
     this.root.classList.remove('hidden');
@@ -171,6 +182,7 @@ export class InGameHudView {
       <div class="aim-touch-layer" id="aim-touch-layer"></div>
 
       <div class="hud-top-center">
+        ${this.warmupBadge ? `<div class="hud-stat-pill hud-warmup-pill" id="hud-warmup-pill">${this.warmupBadge}</div>` : ''}
         <div class="hud-stat-pill">SCORE <span id="hud-score">0</span></div>
         <div class="hud-stat-pill"><span id="hud-kills-label">KILLS</span> <span id="hud-kills">0</span></div>
         <div class="hud-stat-pill">TIME <span id="hud-time">00:00</span></div>
@@ -179,6 +191,10 @@ export class InGameHudView {
             ? `<div class="hud-stat-pill hud-dz-pill accurate" id="hud-deadzone-pill"><span class="dz-dot"></span><span id="hud-deadzone-lbl">ACCURATE</span></div>`
             : `<div class="hud-stat-pill hud-lock-pill">${ICONS.aimLock}<span>AIM LOCK</span></div>`
         }
+        <div class="hud-stat-pill hidden" id="hud-spike-pill" style="color:var(--val-red);border-color:rgba(255,70,85,0.5);">${ICONS.spikeIcon}<span id="hud-spike-val">SPIKE 45.0s</span></div>
+        <div class="hud-stat-pill hidden" id="hud-rhythm-pill" style="color:#c084fc;border-color:rgba(192,132,252,0.5);"><span class="rhythm-dot" id="hud-rhythm-dot"></span><span id="hud-rhythm-val">120 BPM</span></div>
+        <div class="hud-stat-pill hidden" id="hud-vanish-pill" style="color:var(--val-gold);">ESCAPED <span id="hud-vanish-val">0</span></div>
+        <div role="button" class="hud-stat-pill hidden hud-gyro-pill" id="hud-gyro-pill">${ICONS.gyroOrbit}<span id="hud-gyro-val">GYRO LOCK</span></div>
         <div class="hud-stat-pill hidden" id="hud-reaction-pill">RT <span id="hud-reaction-val">WAIT</span></div>
         <div class="hud-stat-pill hidden" id="hud-mode-pill" style="color:var(--val-cyan);">2-SHOT</div>
         <div class="hud-stat-pill hidden" id="hud-flash-pill">DODGE <span id="hud-dodge">0</span></div>
@@ -348,6 +364,77 @@ export class InGameHudView {
       const showDouble = round.requiredHitsToKill > 1;
       modePill.classList.toggle('hidden', !showDouble);
       if (showDouble) modePill.textContent = `${round.requiredHitsToKill}-SHOT`;
+    }
+
+    const spikePill = this.root.querySelector<HTMLElement>('#hud-spike-pill');
+    if (spikePill) {
+      const hasSpike = round.spikeMode !== null;
+      spikePill.classList.toggle('hidden', !hasSpike);
+      if (hasSpike) {
+        const spikeTxt =
+          round.spikeState === 'defusing'
+            ? `DEFUSING ${Math.round(round.spikeDefuseProgress * 100)}%`
+            : round.spikeMode === 'retake'
+              ? `SPIKE ${round.spikeTimer.toFixed(1)}s • ${round.getSpikeDefendersLeft()} LEFT`
+              : `DEFEND ${round.spikeTimer.toFixed(1)}s`;
+        if (spikeTxt !== this.lastSpikeText) {
+          this.lastSpikeText = spikeTxt;
+          const sv = this.root.querySelector('#hud-spike-val');
+          if (sv) sv.textContent = spikeTxt;
+          spikePill.style.color = round.spikeState === 'defusing' ? '#18e2b5' : round.spikeTimer <= 10 ? '#ff4655' : '#facc15';
+        }
+      }
+    }
+
+    const rhythmPill = this.root.querySelector<HTMLElement>('#hud-rhythm-pill');
+    if (rhythmPill) {
+      const hasRhythm = round.rhythmBpm > 0;
+      rhythmPill.classList.toggle('hidden', !hasRhythm);
+      if (hasRhythm) {
+        const pct =
+          round.rhythmTotalHits > 0
+            ? Math.round((round.rhythmOnBeatHits / round.rhythmTotalHits) * 100)
+            : 0;
+        const rTxt = `${round.rhythmBpm} BPM${round.rhythmTotalHits > 0 ? ` • ${pct}%` : ''}`;
+        if (rTxt !== this.lastRhythmText) {
+          this.lastRhythmText = rTxt;
+          const rv = this.root.querySelector('#hud-rhythm-val');
+          if (rv) rv.textContent = rTxt;
+        }
+        const dot = this.root.querySelector<HTMLElement>('#hud-rhythm-dot');
+        if (dot) {
+          const s = (0.85 + round.rhythmBeatPulse * 0.55).toFixed(2);
+          dot.style.transform = `scale(${s})`;
+          dot.style.opacity = (0.4 + round.rhythmBeatPulse * 0.6).toFixed(2);
+        }
+      }
+    }
+
+    const vanishPill = this.root.querySelector<HTMLElement>('#hud-vanish-pill');
+    if (vanishPill) {
+      vanishPill.classList.toggle('hidden', !round.isMissVanishMode);
+      if (round.isMissVanishMode) {
+        const vTxt = String(round.vanishMisses);
+        if (vTxt !== this.lastVanishText) {
+          this.lastVanishText = vTxt;
+          const vv = this.root.querySelector('#hud-vanish-val');
+          if (vv) vv.textContent = vTxt;
+        }
+      }
+    }
+
+    const gyroPill = this.root.querySelector<HTMLElement>('#hud-gyro-pill');
+    if (gyroPill) {
+      gyroPill.classList.toggle('hidden', !round.isGyroOnlyMode);
+      if (round.isGyroOnlyMode) {
+        const gTxt = round.gyroTouchLock ? 'GYRO LOCK (TAP)' : 'GYRO + TOUCH 15%';
+        if (gTxt !== this.lastGyroText) {
+          this.lastGyroText = gTxt;
+          const gv = this.root.querySelector('#hud-gyro-val');
+          if (gv) gv.textContent = gTxt;
+          gyroPill.style.color = round.gyroTouchLock ? '#22d3ee' : '#facc15';
+        }
+      }
     }
 
     const flashPill = this.root.querySelector('#hud-flash-pill');
@@ -665,6 +752,7 @@ export class InGameHudView {
     onUtilTap('#hud-btn-restart', () => this.callbacks.onRestart());
     onUtilTap('#hud-btn-settings', () => this.callbacks.onOpenSettings());
     onUtilTap('#hud-btn-fullscreen', () => this.callbacks.onToggleFullscreen?.());
+    onTap('#hud-gyro-pill', () => this.callbacks.onToggleGyroTouchLock?.());
     onTap('#hud-btn-weapon', () => {
       this.weaponDrawerOpen = !this.weaponDrawerOpen;
       this.root.querySelector('#weapon-drawer')?.classList.toggle('hidden', !this.weaponDrawerOpen);

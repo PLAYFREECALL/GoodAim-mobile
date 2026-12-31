@@ -375,4 +375,54 @@ export class SoundEngine {
       osc.stop(now + offset + 0.065);
     }
   }
+
+  playMetronomeTick(accent: boolean): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 1320 : 880, now);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 660 : 440, now + 0.032);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol * (accent ? 0.3 : 0.19), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+    osc.connect(g).connect(this.out);
+    osc.start(now);
+    osc.stop(now + 0.042);
+  }
+
+  playSpikeBeep(urgent: boolean): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(urgent ? 1680 : 1120, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol * (urgent ? 0.24 : 0.15), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(g).connect(this.out);
+    osc.start(now);
+    osc.stop(now + 0.072);
+  }
+
+  playVanishWhoosh(): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol * 0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g).connect(this.out);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
 }

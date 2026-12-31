@@ -16,6 +16,7 @@ export interface ActiveBot extends HitTarget {
   spawnPos: Vec3;
   spawnedAt: number;
   velX: number;
+  velY: number;
   velZ: number;
   accelX: number;
   accelZ: number;
@@ -23,6 +24,12 @@ export interface ActiveBot extends HitTarget {
   hitSlowTimer: number;
   crouchRatio: number;
   crouchTarget: boolean;
+  // Air / Circle 3D trajectory state (Pasu, Air Tracking, Gyro Circle)
+  airPhase: number;
+  airFreqY: number;
+  airAmpY: number;
+  airBaseY: number;
+  orbRole?: 'default' | 'center' | 'outer' | 'air' | 'gyro' | 'rhythm';
   // Behavior timers
   strafePattern: BotStrafePattern;
   patternTimer: number;
@@ -95,21 +102,29 @@ export function createBot(
   rank: EnemyRank,
   rng: ShotRandom,
   options?: {
+    shape?: 'humanoid' | 'sphere';
     radius?: number;
+    headScale?: number;
     strafeSpeed?: number;
     strafeRange?: number;
+    verticalRange?: number;
+    orbRole?: ActiveBot['orbRole'];
     waypoints?: [number, number, number][];
   },
 ): ActiveBot {
   const rankCfg = ENEMY_RANKS[rank];
   const initialPattern = pickNextStrafePattern(rng, rank);
+  const shape: 'humanoid' | 'sphere' =
+    options?.shape ?? (archetype === 'orb' || archetype === 'air' || archetype === 'circle' ? 'sphere' : 'humanoid');
+  const defaultRadius = shape === 'sphere' ? 0.34 : 0.35;
   return {
     id,
     alive: true,
-    shape: archetype === 'orb' ? 'sphere' : 'humanoid',
+    shape,
     position: { ...spawn },
     spawnPos: { ...spawn },
-    radius: options?.radius ?? (archetype === 'orb' ? 0.34 : 0.35),
+    radius: options?.radius ?? defaultRadius,
+    headScale: options?.headScale ?? 1,
     crouched: false,
     archetype,
     hp,
@@ -119,12 +134,18 @@ export function createBot(
     yaw: 0,
     spawnedAt: now,
     velX: 0,
+    velY: archetype === 'air' ? rng.range(2.2, 3.8) : 0,
     velZ: 0,
     accelX: 0,
     accelZ: 0,
     hitSlowTimer: 0,
     crouchRatio: 0,
     crouchTarget: false,
+    airPhase: rng.range(0, Math.PI * 2),
+    airFreqY: rng.range(1.3, 2.2),
+    airAmpY: options?.verticalRange ?? (archetype === 'air' ? 1.45 : archetype === 'circle' ? 0.85 : 0),
+    airBaseY: spawn.y,
+    orbRole: options?.orbRole ?? 'default',
     strafePattern: initialPattern,
     patternTimer: rng.range(1.1, 2.4),
     strafeDir: rng.next() < 0.5 ? -1 : 1,
@@ -364,19 +385,23 @@ export function stepBotsAndFlashes(
     let wishX = 0;
     let wishZ = 0;
 
-    if (bot.archetype === 'strafe') {
+    if (bot.archetype === 'strafe' || bot.archetype === 'duel') {
       bot.patternTimer -= dt;
       if (bot.patternTimer <= 0) {
         bot.strafePattern = pickNextStrafePattern(rng, rank);
+        // 1v1 Duel favors crisp ADAD and jiggle bursts with realistic shooting stops
+        if (bot.archetype === 'duel' && bot.strafePattern === 'hold' && rng.next() < 0.5) {
+          bot.strafePattern = 'adad';
+        }
         bot.patternTimer =
           bot.strafePattern === 'jiggle'
-            ? rng.range(0.75, 1.35)
+            ? rng.range(0.65, 1.25)
             : bot.strafePattern === 'wide'
               ? rng.range(0.95, 1.55)
               : bot.strafePattern === 'hold'
-                ? rng.range(0.28, 0.52)
-                : rng.range(1.1, 2.1);
-        bot.crouchTarget = bot.strafePattern === 'hold' && isHighRank && rng.next() < 0.45;
+                ? rng.range(0.24, 0.45)
+                : rng.range(0.95, 1.9);
+        bot.crouchTarget = bot.strafePattern === 'hold' && (isHighRank || bot.archetype === 'duel') && rng.next() < 0.45;
       }
 
       if (bot.strafePause > 0) {
@@ -398,8 +423,8 @@ export function stepBotsAndFlashes(
             bot.strafePause = rng.range(0.12, 0.24);
           } else {
             // ADAD burst-strafe with crisp micro counter-strafe stop
-            bot.strafeTimer = rng.range(0.28, 0.58);
-            if (rng.next() < 0.48) bot.strafePause = rng.range(0.08, 0.17);
+            bot.strafeTimer = rng.range(0.26, 0.54);
+            if (rng.next() < 0.52) bot.strafePause = rng.range(0.08, 0.16);
           }
           bot.crouchTarget = false;
         }
@@ -422,6 +447,54 @@ export function stepBotsAndFlashes(
         bot.strafeDir = bot.strafeDir === 1 ? -1 : 1;
         bot.strafeTimer = rng.range(0.25, 0.5);
       }
+    } else if (bot.archetype === 'air') {
+      // Dynamic Clicking (Pasu / B180) & 360° Vertical Air Tracking:
+      // Smooth arcing horizontal + ballistic bouncing vertical motion
+      bot.strafeTimer -= dt;
+      if (bot.strafeTimer <= 0) {
+        bot.strafeDir = bot.strafeDir === 1 ? -1 : 1;
+        bot.strafeTimer = rng.range(0.65, 1.55);
+      }
+      bot.airPhase += dt * bot.airFreqY;
+
+      const speedX = bot.strafeSpeed;
+      const targetVx = bot.strafeDir * speedX;
+      bot.velX += (targetVx - bot.velX) * Math.min(1, dt * 5.5);
+      const nextX = bot.position.x + bot.velX * dt;
+      if (Math.abs(nextX - bot.spawnPos.x) > bot.strafeRange) {
+        bot.strafeDir = nextX > bot.spawnPos.x ? -1 : 1;
+        bot.velX = bot.strafeDir * speedX * 0.7;
+      } else {
+        bot.position.x = nextX;
+      }
+
+      // Gentle depth breathing so targets curve naturally in 3D space
+      bot.position.z = bot.spawnPos.z + Math.sin(bot.airPhase * 0.55) * Math.min(1.4, bot.strafeRange * 0.25);
+
+      // Ballistic bounce + smooth lift between floor ceiling bounds
+      const minY = Math.max(0.85, bot.airBaseY - bot.airAmpY * 0.7);
+      const maxY = Math.min(5.2, bot.airBaseY + bot.airAmpY);
+      bot.velY -= 6.8 * dt; // lighter air-track gravity for readable arcs
+      bot.position.y += bot.velY * dt;
+      if (bot.position.y <= minY) {
+        bot.position.y = minY;
+        bot.velY = rng.range(3.2, 4.9);
+      } else if (bot.position.y >= maxY) {
+        bot.position.y = maxY;
+        bot.velY = -Math.abs(bot.velY) * 0.55;
+      }
+    } else if (bot.archetype === 'circle') {
+      // Smooth continuous Lissajous / orbital path for Gyro Micro-Adjust & Circle Tracking
+      bot.airPhase += dt * Math.max(0.6, bot.strafeSpeed * 0.35);
+      const rx = bot.strafeRange;
+      const ry = Math.max(0.55, bot.airAmpY);
+      const prevX = bot.position.x;
+      const prevZ = bot.position.z;
+      bot.position.x = bot.spawnPos.x + Math.cos(bot.airPhase) * rx;
+      bot.position.y = Math.max(0.95, bot.airBaseY + Math.sin(bot.airPhase * 1.5) * ry);
+      bot.position.z = bot.spawnPos.z + Math.sin(bot.airPhase * 0.5) * (rx * 0.22);
+      bot.velX = (bot.position.x - prevX) / Math.max(1e-4, dt);
+      bot.velZ = (bot.position.z - prevZ) / Math.max(1e-4, dt);
     } else if (bot.archetype === 'peek' && bot.peekWaypoints && bot.peekWaypoints.length > 0) {
       bot.crouchTarget = false;
       const wp = bot.peekWaypoints[bot.peekIndex];

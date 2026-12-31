@@ -1,3 +1,4 @@
+import { computeAdaptiveHint } from './adaptive';
 import {
   applyDamageToBot,
   applyHitsToKillBot,
@@ -47,6 +48,11 @@ export interface RoundConfigOverride {
   infiniteAmmo?: boolean;
   recoilEnabled?: boolean;
   playerInvincible?: boolean;
+  rhythmBpm?: number;
+  gyroTouchLock?: boolean;
+  headScale?: number;
+  customSeed?: number;
+  dailyDateKey?: string;
 }
 
 export interface RoundCallbacks {
@@ -57,6 +63,11 @@ export interface RoundCallbacks {
   onFlashPop?: (blindDuration: number, dodged: boolean) => void;
   onFlashThrow?: (flash: ActiveFlash) => void;
   onReactionEvent?: (kind: 'hit' | 'miss' | 'early', ms: number) => void;
+  onVanishMiss?: (escapedCount: number) => void;
+  onRhythmBeat?: (beatIndex: number, accent: boolean) => void;
+  onRhythmHit?: (onBeat: boolean) => void;
+  onSpikeBeep?: (urgent: boolean) => void;
+  onSpikeStateChange?: (state: 'active' | 'defusing' | 'defused' | 'defended' | 'detonated') => void;
   onFootstep?: () => void;
   onLand?: () => void;
   onDeadzoneKill?: () => void;
@@ -88,6 +99,17 @@ export class DrillRoundEngine {
   readonly reactionWindowSec: number;
   readonly reactionTrialsTotal: number;
   readonly requiredHitsToKill: number;
+  readonly isMissVanishMode: boolean;
+  readonly missVanishMaxMisses: number;
+  readonly isSpidershot: boolean;
+  readonly isTargetSwitchMode: boolean;
+  readonly rhythmBpm: number;
+  readonly isGyroOnlyMode: boolean;
+  gyroTouchLock: boolean;
+  readonly spikeMode: 'retake' | 'defend' | null;
+  readonly spikePosition: Vec3 | null;
+  readonly headScale: number;
+  readonly dailyDateKey?: string;
 
   playerHp = 100;
   playerArmor = 50;
@@ -118,6 +140,30 @@ export class DrillRoundEngine {
   falseStarts = 0;
   reactionState: 'waiting' | 'active' | 'early' | 'hit' | 'miss' = 'waiting';
   reactionBannerTimer = 0;
+  // Miss = Vanish state
+  vanishMisses = 0;
+  private consecutiveMisses = 0;
+  // Aim Rhythm BPM state
+  rhythmOnBeatHits = 0;
+  rhythmTotalHits = 0;
+  rhythmBeatIndex = 0;
+  rhythmBeatPulse = 0; // 1 -> 0 visual pulse on every beat
+  private rhythmBeatAccum = 0;
+  // Spidershot state
+  private spiderNextPhase: 'center' | 'outer' = 'center';
+  // Target Switching bonus tracking
+  private lastKillTime = -99;
+  // Spike Retake / Defend state
+  spikeTimer = 0;
+  spikeDefuseProgress = 0; // 0..1 when retake clears all defenders
+  spikeState: 'none' | 'active' | 'defusing' | 'defused' | 'defended' | 'detonated' | 'failed' = 'none';
+  private spikeRemainingDefenders = 0;
+  private spikeBeepAccum = 0;
+  // Overshoot / Undershoot bias telemetry
+  private recentYawVelocityDeg = 0;
+  private overshootCount = 0;
+  private undershootCount = 0;
+
   private recentMoveTimer = 0;
   private reactionWaitTimer = 0;
   private reactionSum = 0;
@@ -140,9 +186,11 @@ export class DrillRoundEngine {
   constructor(entry: ScenarioEntry, override: RoundConfigOverride = {}, callbacks: RoundCallbacks = {}, seed = Date.now()) {
     this.entry = entry;
     this.callbacks = callbacks;
-    this.rng = new ShotRandom(seed);
 
     const doc = entry.scene.doc;
+    const effectiveSeed = override.customSeed ?? doc.rules.fixedSeed ?? seed;
+    this.rng = new ShotRandom(effectiveSeed);
+
     const [arenaW, arenaD] = doc.environment.arenaSize ?? [30, 34];
     this.arenaHalfW = arenaW * 0.5;
     this.arenaHalfD = arenaD * 0.5;
@@ -177,6 +225,30 @@ export class DrillRoundEngine {
     this.reactionWindowSec = REACTION_WINDOW_BY_RANK[this.rank] ?? 0.55;
     this.reactionTrialsTotal = doc.rules.reactionTrials ?? 15;
     this.requiredHitsToKill = doc.rules.requiredHitsToKill ?? 0;
+    this.isMissVanishMode = Boolean(doc.rules.missVanish);
+    this.missVanishMaxMisses = Math.max(1, doc.rules.missVanishMaxMisses ?? 1);
+    this.isSpidershot = Boolean(doc.rules.spidershot);
+    this.isTargetSwitchMode = Boolean(doc.rules.targetSwitchMode);
+    this.rhythmBpm = override.rhythmBpm ?? doc.rules.rhythmBpm ?? 0;
+    this.isGyroOnlyMode = Boolean(doc.rules.gyroOnlyMode);
+    this.gyroTouchLock = override.gyroTouchLock ?? this.isGyroOnlyMode;
+    this.spikeMode = doc.rules.spikeMode ?? null;
+    this.spikePosition = doc.rules.spikePosition
+      ? { x: doc.rules.spikePosition[0], y: doc.rules.spikePosition[1], z: doc.rules.spikePosition[2] }
+      : this.spikeMode
+        ? { x: 0, y: 0, z: -4.5 }
+        : null;
+    this.headScale = override.headScale ?? doc.rules.headScale ?? 1;
+    this.dailyDateKey = override.dailyDateKey ?? doc.rules.dailyDateKey;
+
+    if (this.spikeMode) {
+      this.spikeTimer = doc.rules.spikeTimerSec ?? 45;
+      this.spikeState = 'active';
+      this.duration = 0; // Spike timer governs round completion
+      if (this.spikeMode === 'retake') {
+        this.spikeRemainingDefenders = Math.max(1, doc.spawners.length);
+      }
+    }
 
     const [sx, sy, sz] = doc.playerSpawn.position;
     this.motion = createPlayerMotion({ x: sx, y: sy, z: sz });
@@ -188,6 +260,8 @@ export class DrillRoundEngine {
 
     if (this.isReactionMode) {
       this.scheduleNextReactionSpawn();
+    } else if (this.isSpidershot) {
+      this.spawnSpidershotOrb();
     } else {
       this.spawnInitialBots();
     }
@@ -203,6 +277,10 @@ export class DrillRoundEngine {
 
   getReactionTrialsCompleted(): number {
     return this.kills + this.reactionMisses;
+  }
+
+  getSpikeDefendersLeft(): number {
+    return this.spikeMode === 'retake' ? this.spikeRemainingDefenders : 0;
   }
 
   setTrainingOptions(opts: { infiniteAmmo?: boolean; recoilEnabled?: boolean; playerInvincible?: boolean }): void {
@@ -233,6 +311,11 @@ export class DrillRoundEngine {
     this.yaw -= deltaYawDeg * rad;
     const limit = MOVEMENT_RULES.look.pitchLimitDeg * rad;
     this.pitch = Math.max(-limit, Math.min(limit, this.pitch - deltaPitchDeg * rad));
+    if (Math.abs(deltaYawDeg) > 0.02) {
+      this.recentYawVelocityDeg = this.recentYawVelocityDeg * 0.6 + deltaYawDeg * 0.4;
+    } else {
+      this.recentYawVelocityDeg *= 0.82;
+    }
   }
 
   setWeapon(weaponId: WeaponId): void {
@@ -294,6 +377,58 @@ export class DrillRoundEngine {
       }
     }
 
+    // Aim Rhythm BPM metronome clock
+    if (this.rhythmBpm > 0) {
+      const beatInterval = 60 / this.rhythmBpm;
+      this.rhythmBeatAccum += TICK_DT;
+      if (this.rhythmBeatAccum >= beatInterval) {
+        this.rhythmBeatAccum -= beatInterval;
+        this.rhythmBeatIndex++;
+        this.rhythmBeatPulse = 1.0;
+        this.callbacks.onRhythmBeat?.(this.rhythmBeatIndex, this.rhythmBeatIndex % 4 === 1);
+      } else if (this.rhythmBeatPulse > 0) {
+        this.rhythmBeatPulse = Math.max(0, this.rhythmBeatPulse - TICK_DT * 4.2);
+      }
+    }
+
+    // Tactical Spike Timer (Retake / Defend)
+    if (this.spikeMode && (this.spikeState === 'active' || this.spikeState === 'defusing')) {
+      this.spikeTimer = Math.max(0, this.spikeTimer - TICK_DT);
+      const beepPeriod =
+        this.spikeTimer > 20 ? 1.0 : this.spikeTimer > 10 ? 0.5 : this.spikeTimer > 5 ? 0.25 : 0.125;
+      this.spikeBeepAccum += TICK_DT;
+      if (this.spikeBeepAccum >= beepPeriod) {
+        this.spikeBeepAccum -= beepPeriod;
+        this.callbacks.onSpikeBeep?.(this.spikeTimer <= 10);
+      }
+
+      if (this.spikeMode === 'retake' && this.spikeState === 'defusing') {
+        this.spikeDefuseProgress = Math.min(1, this.spikeDefuseProgress + TICK_DT / 3.0);
+        if (this.spikeDefuseProgress >= 1) {
+          this.spikeState = 'defused';
+          this.score += 3000;
+          this.callbacks.onSpikeStateChange?.('defused');
+          this.finishRound(false);
+          return;
+        }
+      }
+
+      if (this.spikeTimer <= 0) {
+        if (this.spikeMode === 'defend') {
+          this.spikeState = 'defended';
+          this.score += 3000;
+          this.callbacks.onSpikeStateChange?.('defended');
+          this.finishRound(false);
+          return;
+        } else {
+          this.spikeState = 'detonated';
+          this.callbacks.onSpikeStateChange?.('detonated');
+          this.finishRound(false);
+          return;
+        }
+      }
+    }
+
     const doc = this.entry.scene.doc;
     const spec = WEAPON_SPECS[this.weapon.weaponId];
     const isAds = this.weapon.zoomIndex > 0;
@@ -338,6 +473,10 @@ export class DrillRoundEngine {
       this.entry.item.subMode === 'free' ||
       this.entry.item.subMode === 'orb' ||
       this.entry.item.subMode === 'tracking' ||
+      this.isSpidershot ||
+      this.rhythmBpm > 0 ||
+      this.isGyroOnlyMode ||
+      doc.rules.scoring === 'tracking' ||
       this.isReactionMode;
     const fired = stepWeapon(
       this.weapon,
@@ -364,6 +503,8 @@ export class DrillRoundEngine {
       let damage = 0;
       let killed = false;
       let hitCounted = false;
+      let onBeat: boolean | undefined;
+      let aimBias: 'overshoot' | 'undershoot' | 'center' | undefined;
 
       // Reaction mode: firing before the bot appears counts as a False Start
       if (this.isReactionMode && this.bots.every((b) => !b.alive)) {
@@ -378,7 +519,23 @@ export class DrillRoundEngine {
           const validZone = !this.headshotsOnly || hitscan.zone === 'head';
           if (validZone) {
             hitCounted = true;
+            aimBias = 'center';
+            this.consecutiveMisses = 0;
             this.hits++;
+
+            if (this.rhythmBpm > 0) {
+              this.rhythmTotalHits++;
+              const beatInterval = 60 / this.rhythmBpm;
+              const phase = this.rhythmBeatAccum / beatInterval;
+              const distToBeat = Math.min(phase, 1 - phase);
+              onBeat = distToBeat <= 0.28;
+              if (onBeat) {
+                this.rhythmOnBeatHits++;
+                this.score += 350;
+              }
+              this.callbacks.onRhythmHit?.(onBeat);
+            }
+
             const rawDmg = computeWeaponDamage(spec, hitscan.distance, hitscan.zone);
             const res =
               this.requiredHitsToKill > 1
@@ -401,6 +558,12 @@ export class DrillRoundEngine {
               this.bestReactionMs =
                 this.bestReactionMs === 0 ? reactionMs : Math.min(this.bestReactionMs, reactionMs);
               this.score += computeKillScore(hitscan.zone, reactionSec);
+
+              // Target Switching rapid-transition bonus
+              if (this.isTargetSwitchMode && this.elapsed - this.lastKillTime <= 0.9) {
+                this.score += 250;
+              }
+              this.lastKillTime = this.elapsed;
 
               const deadzoneBonus =
                 this.playerMovable && this.recentMoveTimer > 0 && fired.movementErrorDeg <= 0.05;
@@ -425,6 +588,24 @@ export class DrillRoundEngine {
         }
       }
 
+      // Missed shot diagnostics: overshoot / undershoot & Miss = Vanish check
+      if (!hitCounted) {
+        aimBias = this.classifyMissBias(eye);
+        if (aimBias === 'overshoot') this.overshootCount++;
+        else if (aimBias === 'undershoot') this.undershootCount++;
+
+        if (this.isMissVanishMode && this.bots.length > 0) {
+          this.consecutiveMisses++;
+          if (this.consecutiveMisses >= this.missVanishMaxMisses) {
+            this.consecutiveMisses = 0;
+            this.vanishMisses++;
+            this.bots.splice(0, 1);
+            this.spawnTimer = 0.42;
+            this.callbacks.onVanishMiss?.(this.vanishMisses);
+          }
+        }
+      }
+
       const telemetry: ShotTelemetry = {
         tick: this.tickCount,
         time: this.elapsed,
@@ -435,6 +616,8 @@ export class DrillRoundEngine {
         zone: hitCounted ? hitscan.zone : undefined,
         damage,
         killed,
+        onBeat,
+        aimBias,
       };
       this.shotsLog.push(telemetry);
       this.replayShots.push({
@@ -507,6 +690,7 @@ export class DrillRoundEngine {
         this.callbacks.onPlayerDamaged?.(Math.ceil(this.playerHp), Math.ceil(this.playerArmor));
         if (this.playerHp <= 0) {
           if (doc.rules.playerDeath === 'endRound' && this.rank !== 'off') {
+            if (this.spikeMode) this.spikeState = 'failed';
             this.finishRound(true);
             return;
           } else {
@@ -531,7 +715,7 @@ export class DrillRoundEngine {
       this.callbacks.onFlashPop?.(botEvents.flashPopped.blindDuration, botEvents.flashPopped.dodged);
     }
 
-    // 5. Spawner refill (Reaction mode randomized peek delay vs normal continuous wave)
+    // 5. Spawner refill (Reaction, Spidershot, Retake Spike, or continuous wave)
     if (this.isReactionMode) {
       for (let i = this.bots.length - 1; i >= 0; i--) {
         const b = this.bots[i];
@@ -555,6 +739,16 @@ export class DrillRoundEngine {
           this.spawnOneFromSpawners();
           this.reactionState = 'active';
         }
+      }
+    } else if (this.isSpidershot) {
+      if (this.bots.length === 0) {
+        this.spawnSpidershotOrb();
+      }
+    } else if (this.spikeMode === 'retake') {
+      // Fixed site defenders: once all are eliminated, begin spike defuse countdown
+      if (this.spikeRemainingDefenders <= 0 && this.bots.length === 0 && this.spikeState === 'active') {
+        this.spikeState = 'defusing';
+        this.callbacks.onSpikeStateChange?.('defusing');
       }
     } else {
       const maxAlive = doc.rules.maxAlive ?? Math.max(1, doc.spawners.length);
@@ -591,6 +785,32 @@ export class DrillRoundEngine {
     }
   }
 
+  private classifyMissBias(eye: Vec3): 'overshoot' | 'undershoot' | 'center' {
+    if (Math.abs(this.recentYawVelocityDeg) < 0.12 || this.bots.length === 0) return 'center';
+    let bestErrDeg = 999;
+    let signedErrDeg = 0;
+    for (const bot of this.bots) {
+      if (!bot.alive) continue;
+      const dx = bot.position.x - eye.x;
+      const dz = bot.position.z - eye.z;
+      const targetYaw = Math.atan2(-dx, -dz);
+      let diff = targetYaw - this.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const deg = (diff * 180) / Math.PI;
+      if (Math.abs(deg) < bestErrDeg) {
+        bestErrDeg = Math.abs(deg);
+        signedErrDeg = deg;
+      }
+    }
+    if (bestErrDeg > 35 || bestErrDeg < 0.2) return 'center';
+    // applyLookDelta subtracts deltaYawDeg from yaw, so moving right (+deltaYawDeg) decreases yaw.
+    // Remaining target delta in look space is -signedErrDeg.
+    const remainingLookSign = Math.sign(-signedErrDeg);
+    const recentMoveSign = Math.sign(this.recentYawVelocityDeg);
+    return remainingLookSign === recentMoveSign ? 'undershoot' : 'overshoot';
+  }
+
   finishRound(playerDied = false): RoundResult {
     if (this.finished) return this.buildResult(playerDied);
     this.finished = true;
@@ -604,7 +824,18 @@ export class DrillRoundEngine {
     const headshotPct = this.kills > 0 ? (this.headshots / this.kills) * 100 : 0;
     const avgReactionMs =
       this.reactionCount > 0 ? Math.round((this.reactionSum / this.reactionCount) * 1000) : 0;
-    return {
+    const biasTotal = this.overshootCount + this.undershootCount;
+    const overshootPct = biasTotal >= 4 ? Math.round((this.overshootCount / biasTotal) * 100) : undefined;
+    const undershootPct = biasTotal >= 4 ? Math.round((this.undershootCount / biasTotal) * 100) : undefined;
+    const spikeOutcome =
+      this.spikeState === 'defused' ||
+      this.spikeState === 'defended' ||
+      this.spikeState === 'detonated' ||
+      this.spikeState === 'failed'
+        ? this.spikeState
+        : undefined;
+
+    const result: RoundResult = {
       scenarioId: this.entry.item.id,
       scenarioName: this.entry.item.name,
       rank: this.rank,
@@ -624,6 +855,14 @@ export class DrillRoundEngine {
       flashesBlinded: this.flashesBlinded,
       elapsedSeconds: +this.elapsed.toFixed(1),
       playerDied,
+      vanishMisses: this.isMissVanishMode ? this.vanishMisses : undefined,
+      rhythmBpm: this.rhythmBpm > 0 ? this.rhythmBpm : undefined,
+      rhythmOnBeatHits: this.rhythmBpm > 0 ? this.rhythmOnBeatHits : undefined,
+      rhythmTotalHits: this.rhythmBpm > 0 ? this.rhythmTotalHits : undefined,
+      spikeOutcome,
+      overshootPct,
+      undershootPct,
+      dailyDateKey: this.dailyDateKey,
       shotsLog: [...this.shotsLog],
       replay: {
         samples: [...this.replaySamples],
@@ -636,6 +875,8 @@ export class DrillRoundEngine {
         },
       },
     };
+    result.adaptiveHint = computeAdaptiveHint(result);
+    return result;
   }
 
   private spawnInitialBots(): void {
@@ -646,6 +887,42 @@ export class DrillRoundEngine {
     }
   }
 
+  private spawnSpidershotOrb(): void {
+    const doc = this.entry.scene.doc;
+    const template = doc.actors[0];
+    const radius = template?.body.radius ?? 0.3;
+    const isCenter = this.spiderNextPhase === 'center';
+    this.spiderNextPhase = isCenter ? 'outer' : 'center';
+
+    let x = 0;
+    let y = 1.95;
+    let z = -5.0;
+    if (!isCenter) {
+      const side = this.rng.next() < 0.5 ? -1 : 1;
+      x = side * this.rng.range(1.6, 5.4);
+      y = this.rng.range(0.95, 3.35);
+      z = this.rng.range(-6.6, -4.4);
+    }
+
+    const bot = createBot(
+      this.nextBotId++,
+      { x, y, z },
+      'orb',
+      template?.hp ?? 50,
+      0,
+      this.elapsed,
+      this.rank,
+      this.rng,
+      {
+        shape: 'sphere',
+        radius,
+        headScale: this.headScale,
+        orbRole: isCenter ? 'center' : 'outer',
+      },
+    );
+    this.bots.push(bot);
+  }
+
   private handleBotRespawn(deadBot: ActiveBot): void {
     // Remove dead bots to keep list clean
     const idx = this.bots.indexOf(deadBot);
@@ -653,6 +930,18 @@ export class DrillRoundEngine {
     if (this.isReactionMode) {
       if (this.getReactionTrialsCompleted() < this.reactionTrialsTotal) {
         this.scheduleNextReactionSpawn();
+      }
+      return;
+    }
+    if (this.isSpidershot) {
+      this.spawnSpidershotOrb();
+      return;
+    }
+    if (this.spikeMode === 'retake') {
+      this.spikeRemainingDefenders = Math.max(0, this.spikeRemainingDefenders - 1);
+      if (this.spikeRemainingDefenders <= 0 && this.bots.length === 0 && this.spikeState === 'active') {
+        this.spikeState = 'defusing';
+        this.callbacks.onSpikeStateChange?.('defusing');
       }
       return;
     }
@@ -666,7 +955,7 @@ export class DrillRoundEngine {
     const doc = this.entry.scene.doc;
     if (doc.spawners.length === 0) return;
 
-    // Pick a spawner not currently occupied too closely
+    // Pick a spawner
     const spawner =
       preferredIndex !== undefined && preferredIndex < doc.spawners.length
         ? doc.spawners[preferredIndex]
@@ -690,6 +979,7 @@ export class DrillRoundEngine {
     let archetype: BotArchetype = template.body.shape === 'sphere' ? 'orb' : 'still';
     let strafeSpeed = 4.6;
     let strafeRange = 3.4;
+    let verticalRange: number | undefined;
     let waypoints: [number, number, number][] | undefined;
 
     for (const beh of template.behaviors) {
@@ -697,6 +987,20 @@ export class DrillRoundEngine {
         archetype = 'strafe';
         if (beh.speed) strafeSpeed = beh.speed;
         if (beh.distance) strafeRange = beh.distance;
+      } else if (beh.kind === 'duel') {
+        archetype = 'duel';
+        if (beh.speed) strafeSpeed = beh.speed;
+        if (beh.distance) strafeRange = beh.distance;
+      } else if (beh.kind === 'air') {
+        archetype = 'air';
+        if (beh.speed) strafeSpeed = beh.speed;
+        if (beh.distance) strafeRange = beh.distance;
+        if (beh.verticalRange) verticalRange = beh.verticalRange;
+      } else if (beh.kind === 'circle') {
+        archetype = 'circle';
+        if (beh.speed) strafeSpeed = beh.speed;
+        if (beh.distance) strafeRange = beh.distance;
+        if (beh.verticalRange) verticalRange = beh.verticalRange;
       } else if (beh.kind === 'cross') {
         archetype = 'peek';
         if (beh.speed) strafeSpeed = beh.speed;
@@ -709,6 +1013,15 @@ export class DrillRoundEngine {
       archetype = 'strafe';
     }
 
+    const orbRole: ActiveBot['orbRole'] =
+      this.rhythmBpm > 0
+        ? 'rhythm'
+        : this.isGyroOnlyMode
+          ? 'gyro'
+          : archetype === 'air'
+            ? 'air'
+            : 'default';
+
     const armor = this.botArmor || template.armor || 0;
     const bot = createBot(
       this.nextBotId++,
@@ -720,9 +1033,13 @@ export class DrillRoundEngine {
       this.rank,
       this.rng,
       {
+        shape: template.body.shape,
         radius: template.body.radius,
+        headScale: template.body.headScale ?? this.headScale,
         strafeSpeed,
         strafeRange,
+        verticalRange,
+        orbRole,
         waypoints,
       },
     );

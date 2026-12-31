@@ -2,6 +2,7 @@ import { createDefaultCrosshairProfile, type CrosshairProfile } from '@crosshair
 import type { HapticsMode } from '@input/haptics';
 import { cloneHudLayout, type HudLayoutConfig } from '@input/hudLayout';
 import { createDefaultSensitivity, type SensitivitySettings } from '@input/sensitivity';
+import type { CustomDrillSpec } from '@scenarios/customBuilder';
 import type { BenchmarkTier } from '@sim/rulesets/drills';
 import type { EnemyRank, WeaponId } from '@sim/types';
 
@@ -50,6 +51,7 @@ export interface PlaylistItem {
   scenarioId: string;
   rank: EnemyRank;
   weapon: WeaponId;
+  duration?: number;
 }
 
 export interface SavedPlaylist {
@@ -88,6 +90,8 @@ export interface AppSettings {
   hudLayout: HudLayoutConfig;
   bestScores: Record<string, number>; // key: `${scenarioId}:${rank}`
   drillHistory: Record<string, DrillRunRecord[]>; // key: `${scenarioId}:${rank}`
+  dailyBestScores: Record<string, number>; // key: YYYY-MM-DD
+  customDrills: CustomDrillSpec[];
   playlists: SavedPlaylist[];
 }
 
@@ -134,15 +138,17 @@ export function createDefaultSettings(): AppSettings {
     hudLayout: cloneHudLayout('skix-claw'),
     bestScores: {},
     drillHistory: {},
+    dailyBestScores: {},
+    customDrills: [],
     playlists: [
       {
         id: 'warmup-daily',
-        name: 'Daily VALORANT Mobile Warmup',
+        name: 'Full Warm-Up Flow (0% → 100%)',
         items: [
-          { scenarioId: 'orb-gridshot', rank: 'off', weapon: 'vandal' },
-          { scenarioId: 'shooting-practice', rank: 'off', weapon: 'vandal' },
-          { scenarioId: 'shooting-antiflash', rank: 'gold', weapon: 'vandal' },
-          { scenarioId: 'preaim-ascent-a', rank: 'platinum', weapon: 'vandal' },
+          { scenarioId: 'reaction-close', rank: 'gold', weapon: 'vandal', duration: 30 },
+          { scenarioId: 'shooting-micro-correction', rank: 'off', weapon: 'vandal', duration: 30 },
+          { scenarioId: 'skill-tracking', rank: 'off', weapon: 'phantom', duration: 30 },
+          { scenarioId: 'preaim-ascent-a', rank: 'platinum', weapon: 'vandal', duration: 45 },
         ],
       },
       {
@@ -267,6 +273,38 @@ export class SettingsStore {
 
   getBestScore(scenarioId: string, rank: EnemyRank): number {
     return this.data.bestScores[`${scenarioId}:${rank}`] ?? 0;
+  }
+
+  recordDailyScore(dateKey: string, score: number): boolean {
+    if (!this.data.dailyBestScores) this.data.dailyBestScores = {};
+    const prev = this.data.dailyBestScores[dateKey] ?? 0;
+    if (score > prev) {
+      this.data.dailyBestScores[dateKey] = score;
+      this.save();
+      for (const fn of this.listeners) fn(this.data);
+      return true;
+    }
+    return false;
+  }
+
+  getDailyBestScore(dateKey: string): number {
+    return this.data.dailyBestScores?.[dateKey] ?? 0;
+  }
+
+  saveCustomDrill(spec: CustomDrillSpec): void {
+    if (!this.data.customDrills) this.data.customDrills = [];
+    const idx = this.data.customDrills.findIndex((d) => d.id === spec.id);
+    if (idx >= 0) this.data.customDrills[idx] = spec;
+    else this.data.customDrills.unshift(spec);
+    this.save();
+    for (const fn of this.listeners) fn(this.data);
+  }
+
+  deleteCustomDrill(id: string): void {
+    if (!this.data.customDrills) return;
+    this.data.customDrills = this.data.customDrills.filter((d) => d.id !== id);
+    this.save();
+    for (const fn of this.listeners) fn(this.data);
   }
 
   resetAll(): void {

@@ -928,6 +928,623 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       },
     },
   },
+  // =========================================================================
+  // NEW MODES PACK (Aimlabs / KovaaK's / Aimflare / AimX / GyroDrill inspired)
+  // =========================================================================
+
+  // 1. Tactical: Retake Spike (Ascent Site)
+  {
+    item: {
+      id: 'retake-spike-ascent',
+      name: 'Retake Spike (Clear & Defuse)',
+      nameTh: 'Retake Spike (เคลียร์ไซต์กู้ระเบิด)',
+      description: 'Spike is ticking (45s)! Eliminate all 5 site defenders holding cover angles to automatically defuse before detonation.',
+      descriptionTh: 'Spike กำลังนับถอยหลัง 45 วิ! เคลียร์บอทกันไซต์ให้ครบ 5 ตัวตามมุมต่างๆ เพื่อกู้ระเบิดก่อนหมดเวลา',
+      category: 'attack_defense',
+      subMode: 'retake',
+      type: 'aim',
+      mapId: 'ascent',
+      shareCode: 'ga20000000000001',
+      defaultRank: 'platinum',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Retake Spike (Ascent)', mapTheme: 'ascent' },
+        environment: { skyColor: '#24344c', fogColor: '#162131', arenaSize: [32, 34] },
+        playerSpawn: { position: [0, 0, 12.0], yaw: 0 },
+        blocks: [
+          { position: [-1.8, 1.35, -3.5], size: [2.2, 2.7, 2.2], color: '#5c4b3b', material: 'wood' },
+          { position: [5.5, 1.7, -5.0], size: [2.4, 3.4, 1.4], color: '#3b4a5e', material: 'concrete' },
+          { position: [-7.0, 1.6, -7.5], size: [2.6, 3.2, 1.4], color: '#3b4a5e', material: 'concrete' },
+          { position: [2.5, 1.1, 2.5], size: [1.6, 2.2, 1.6], color: '#475569', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'rt1', kind: 'fixed', position: [-5.2, 0, -4.0], actorTemplateId: 'retake_def_hold' },
+          { id: 'rt2', kind: 'fixed', position: [3.2, 0, -3.2], actorTemplateId: 'retake_def_strafe' },
+          { id: 'rt3', kind: 'fixed', position: [-1.2, 0, -9.5], actorTemplateId: 'retake_def_hold' },
+          { id: 'rt4', kind: 'fixed', position: [6.5, 0, -8.8], actorTemplateId: 'retake_def_strafe' },
+          { id: 'rt5', kind: 'fixed', position: [-6.8, 0, -11.0], actorTemplateId: 'retake_def_strafe' },
+        ],
+        actors: [
+          {
+            id: 'retake_def_hold',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'never' }],
+          },
+          {
+            id: 'retake_def_strafe',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.9, distance: 2.8, counterStrafe: true },
+              { kind: 'respawn', mode: 'never' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 5,
+          spikeMode: 'retake',
+          spikeTimerSec: 45,
+          spikePosition: [0.4, 0, -4.2],
+        },
+      },
+    },
+  },
+
+  // 2. Tactical: Defend Spike (Post-Plant Hold)
+  {
+    item: {
+      id: 'defend-spike-site',
+      name: 'Defend Spike (Post-Plant 45s)',
+      nameTh: 'Defend Spike (กันบอมบ์ 45 วิ)',
+      description: 'Hold the planted Spike for 45s against waves of retakers peeking and pushing from multiple lanes.',
+      descriptionTh: 'วาง Spike แล้ว! ยืนกันไซต์ให้ครบ 45 วินาทีจากเวฟศัตรูที่บุกและพีคเข้ามาหลายทาง',
+      category: 'attack_defense',
+      subMode: 'defend',
+      type: 'hold',
+      mapId: 'ascent',
+      shareCode: 'ga20000000000002',
+      defaultRank: 'gold',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Defend Spike', mapTheme: 'ascent' },
+        environment: { skyColor: '#212d42', fogColor: '#131b29', arenaSize: [30, 32] },
+        playerSpawn: { position: [0, 0, 8.0], yaw: 0 },
+        blocks: [
+          { position: [-4.2, 1.3, 2.0], size: [1.8, 2.6, 1.8], color: '#5c4b3b', material: 'wood' },
+          { position: [4.2, 1.3, 2.0], size: [1.8, 2.6, 1.8], color: '#5c4b3b', material: 'wood' },
+          { position: [0, 1.4, -3.0], size: [2.0, 2.8, 1.6], color: '#3b4a5e', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'df1', kind: 'area', position: [-7.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'defend_rusher' },
+          { id: 'df2', kind: 'area', position: [0, 0, -10.5], size: [4, 0, 2], actorTemplateId: 'defend_strafe' },
+          { id: 'df3', kind: 'area', position: [7.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'defend_rusher' },
+        ],
+        actors: [
+          {
+            id: 'defend_rusher',
+            hp: 100,
+            armor: 25,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'patrol', speed: 4.8 },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+          {
+            id: 'defend_strafe',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 5.0, distance: 3.4, counterStrafe: true },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 0,
+          scoring: 'clicking',
+          weapon: 'phantom',
+          playerMovable: true,
+          playerDeath: 'endRound',
+          healOnKill: true,
+          maxAlive: 3,
+          spawnInterval: 0.75,
+          spikeMode: 'defend',
+          spikeTimerSec: 45,
+          spikePosition: [0, 0, 1.5],
+        },
+      },
+    },
+  },
+
+  // 3. Tactical: Miss = Vanish (One-Chance Peek)
+  {
+    item: {
+      id: 'vanish-onechance',
+      name: 'Miss = Vanish (One-Chance Peek)',
+      nameTh: 'พลาดแล้วหาย (One-Chance Peek)',
+      description: 'Miss your first shot and the target instantly retreats! Forces calm first-bullet precision and crisp crosshair placement.',
+      descriptionTh: 'ยิงนัดแรกพลาด = บอทหลบหายทันที! บังคับฝึกความแม่นยำนัดแรก (First-Bullet Accuracy) ไม่พึ่งสเปรย์แก้ตัว',
+      category: 'attack_defense',
+      subMode: 'vanish',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'ga20000000000003',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Miss = Vanish', mapTheme: 'kingdom' },
+        environment: { skyColor: '#162234', fogColor: '#0f1824', arenaSize: [26, 28] },
+        playerSpawn: { position: [0, 0, 9.0], yaw: 0 },
+        blocks: [
+          { position: [0, 0.55, 5.2], size: [14, 1.1, 0.45], color: '#2e3a4c', material: 'metal' },
+        ],
+        spawners: [
+          { id: 'vn1', kind: 'area', position: [-4.5, 0, -4.5], size: [3.2, 0, 2.2], actorTemplateId: 'vanish_bot' },
+          { id: 'vn2', kind: 'area', position: [0, 0, -6.5], size: [3.6, 0, 2.4], actorTemplateId: 'vanish_bot' },
+          { id: 'vn3', kind: 'area', position: [4.5, 0, -4.5], size: [3.2, 0, 2.2], actorTemplateId: 'vanish_bot' },
+        ],
+        actors: [
+          {
+            id: 'vanish_bot',
+            hp: 100,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: false,
+          headshotsOnly: true,
+          maxAlive: 1,
+          spawnInterval: 0.4,
+          missVanish: true,
+          missVanishMaxMisses: 1,
+        },
+      },
+    },
+  },
+
+  // 4. Tactical: Operator / Sniper Angle Hold
+  {
+    item: {
+      id: 'sniper-op-hold',
+      name: 'Operator Hold (Sniper Peek)',
+      nameTh: 'ดักสไนเปอร์ (Operator Angle Hold)',
+      description: 'Hold a tight corridor with the Operator as fast wide-peekers cross your scope gap. Pure reflex and micro-flicks.',
+      descriptionTh: 'ถือ Operator ดักมุมช่องแคบ ยิงบอทที่วิ่ง Wide Peek ตัดผ่านหน้ากล้องให้ทันในนัดเดียว',
+      category: 'attack_defense',
+      subMode: 'sniper',
+      type: 'hold',
+      mapId: 'ascent',
+      shareCode: 'ga20000000000004',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Operator Hold', mapTheme: 'ascent' },
+        environment: { skyColor: '#1d2b40', fogColor: '#121b28', arenaSize: [28, 36] },
+        playerSpawn: { position: [0, 0, 12.0], yaw: 0 },
+        blocks: [
+          { position: [-4.6, 2.0, -4.5], size: [6.0, 4.0, 1.4], color: '#3b4a5e', material: 'concrete' },
+          { position: [4.6, 2.0, -4.5], size: [6.0, 4.0, 1.4], color: '#3b4a5e', material: 'concrete' },
+        ],
+        spawners: [
+          { id: 'op1', kind: 'fixed', position: [-5.5, 0, -8.5], actorTemplateId: 'op_peeker' },
+        ],
+        actors: [
+          {
+            id: 'op_peeker',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              {
+                kind: 'cross',
+                speed: 6.2,
+                waypoints: [
+                  [-5.8, 0, -8.5],
+                  [5.8, 0, -8.5],
+                ],
+              },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'operator',
+          playerMovable: false,
+          maxAlive: 1,
+          spawnInterval: 0.6,
+        },
+      },
+    },
+  },
+
+  // 5. Agent / Duel: 1v1 Arena (Strafe Duel)
+  {
+    item: {
+      id: 'duel-1v1-arena',
+      name: '1v1 Arena (Strafe Duel)',
+      nameTh: '1v1 Arena (ดวล ADAD หยุดยิง)',
+      description: 'Head-to-head 1v1 combat duel. Out-strafe and counter-strafe an active ADAD opponent in an open tactical arena.',
+      descriptionTh: 'ดวล 1 ต่อ 1 กับบอทที่วิ่งสลับ ADAD และยิงสวน ฝึกเดินหลบ + หยุดยิงใน Deadzone (ฆ่าแล้วฮีลเลือด)',
+      category: 'agent',
+      subMode: 'duel',
+      type: 'aim',
+      mapId: 'boxyard',
+      shareCode: 'ga20000000000005',
+      defaultRank: 'platinum',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: '1v1 Arena', mapTheme: 'boxyard' },
+        environment: { skyColor: '#1d2738', fogColor: '#121822', arenaSize: [24, 28] },
+        playerSpawn: { position: [0, 0, 8.0], yaw: 0 },
+        blocks: [
+          { position: [-6.5, 1.4, 0], size: [1.8, 2.8, 1.8], color: '#5c4b3b', material: 'wood' },
+          { position: [6.5, 1.4, 0], size: [1.8, 2.8, 1.8], color: '#5c4b3b', material: 'wood' },
+        ],
+        spawners: [
+          { id: 'd1', kind: 'area', position: [0, 0, -5.5], size: [6.0, 0, 2.5], actorTemplateId: 'duel_bot' },
+        ],
+        actors: [
+          {
+            id: 'duel_bot',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'duel', speed: 5.4, distance: 4.5, counterStrafe: true },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'vandal',
+          playerMovable: true,
+          playerDeath: 'respawn',
+          healOnKill: true,
+          maxAlive: 1,
+          spawnInterval: 0.35,
+        },
+      },
+    },
+  },
+
+  // 6. Raw Aim: Spidershot (Center-to-Edge Flick)
+  {
+    item: {
+      id: 'orb-spidershot',
+      name: 'Spidershot (Center-Edge Flick)',
+      nameTh: 'Spidershot (สะบัดกลาง-ขอบจอ)',
+      description: 'Classic Aimlabs Spidershot: alternate between a cyan center anchor orb and random peripheral targets to build flick reset muscle memory.',
+      descriptionTh: 'โหมด Spidershot สลับยิงเป้ากลางสีฟ้ากับเป้ารอบนอกแบบสุ่ม ช่วยฝึกการสะบัดยิงแล้วดึงเป้ากลับมาจุดพัก',
+      category: 'shooting',
+      subMode: 'spidershot',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'ga20000000000006',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Spidershot', mapTheme: 'kingdom' },
+        environment: { skyColor: '#131d2c', fogColor: '#0c131d', arenaSize: [24, 24] },
+        playerSpawn: { position: [0, 0, 5.0], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'sp_c', kind: 'fixed', position: [0, 1.95, -5.0], actorTemplateId: 'spider_orb' },
+        ],
+        actors: [
+          {
+            id: 'spider_orb',
+            hp: 50,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.31 },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'sheriff',
+          playerMovable: false,
+          maxAlive: 1,
+          spidershot: true,
+        },
+      },
+    },
+  },
+
+  // 7. Raw Aim: Dynamic Clicking (Pasu / B180)
+  {
+    item: {
+      id: 'orb-dynamic-pasu',
+      name: 'Dynamic Clicking (Pasu / B180)',
+      nameTh: 'Dynamic Clicking (เป้าลอย/เด้ง Pasu)',
+      description: '5 bouncing & arcing mid-air targets. Read trajectories and click-time moving aerial targets like Jett Dash or Raze Satchel.',
+      descriptionTh: 'เป้ากลมลอยและเด้งกลางอากาศ 5 ลูกพร้อมกัน ฝึกอ่านวิถีแล้วคลิกยิงศัตรูที่กระโดดหรือลอยตัว',
+      category: 'shooting',
+      subMode: 'dynamic',
+      type: 'aim',
+      mapId: 'tracking',
+      shareCode: 'ga20000000000007',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Dynamic Clicking (Pasu)', mapTheme: 'tracking' },
+        environment: { skyColor: '#132030', fogColor: '#0c1520', arenaSize: [28, 26] },
+        playerSpawn: { position: [0, 0, 6.0], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'ps1', kind: 'area', position: [-3.5, 2.2, -5.5], size: [2.4, 1.0, 1.2], actorTemplateId: 'pasu_orb' },
+          { id: 'ps2', kind: 'area', position: [-1.2, 2.6, -6.5], size: [2.4, 1.0, 1.2], actorTemplateId: 'pasu_orb' },
+          { id: 'ps3', kind: 'area', position: [1.2, 2.3, -6.0], size: [2.4, 1.0, 1.2], actorTemplateId: 'pasu_orb' },
+          { id: 'ps4', kind: 'area', position: [3.5, 2.5, -5.5], size: [2.4, 1.0, 1.2], actorTemplateId: 'pasu_orb' },
+          { id: 'ps5', kind: 'area', position: [0, 2.8, -7.2], size: [3.0, 1.0, 1.2], actorTemplateId: 'pasu_orb' },
+        ],
+        actors: [
+          {
+            id: 'pasu_orb',
+            hp: 50,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.32 },
+            behaviors: [
+              { kind: 'air', speed: 3.4, distance: 3.6, verticalRange: 1.55 },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'guardian',
+          playerMovable: false,
+          maxAlive: 5,
+          spawnInterval: 0.08,
+        },
+      },
+    },
+  },
+
+  // 8. Raw Aim + Rhythm: Aim Rhythm (BPM Metronome)
+  {
+    item: {
+      id: 'rhythm-bpm-drill',
+      name: 'Aim Rhythm (BPM Metronome)',
+      nameTh: 'Aim Rhythm (ยิงตามจังหวะ BPM)',
+      description: 'Train consistent tap/burst cadence with a live BPM metronome (90/120/140/160 BPM). Land hits on the beat for +350 Rhythm Bonus!',
+      descriptionTh: 'ฝึกยิงคุมจังหวะให้สม่ำเสมอด้วยเมโทรนอม BPM (เลือกได้ 90/120/140/160) ยิงตรงจังหวะรับโบนัส +350 ทุกนัด',
+      category: 'shooting',
+      subMode: 'rhythm',
+      type: 'aim',
+      mapId: 'kingdom',
+      shareCode: 'ga20000000000008',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Aim Rhythm (BPM)', mapTheme: 'kingdom' },
+        environment: { skyColor: '#17152e', fogColor: '#100e20', arenaSize: [24, 24] },
+        playerSpawn: { position: [0, 0, 5.2], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'rh1', kind: 'area', position: [-3.4, 2.0, -5.0], size: [2.2, 1.4, 0.5], actorTemplateId: 'rhythm_orb' },
+          { id: 'rh2', kind: 'area', position: [0, 2.2, -5.0], size: [2.2, 1.4, 0.5], actorTemplateId: 'rhythm_orb' },
+          { id: 'rh3', kind: 'area', position: [3.4, 2.0, -5.0], size: [2.2, 1.4, 0.5], actorTemplateId: 'rhythm_orb' },
+        ],
+        actors: [
+          {
+            id: 'rhythm_orb',
+            hp: 50,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.34 },
+            behaviors: [{ kind: 'respawn', mode: 'reSpawner' }],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'guardian',
+          playerMovable: false,
+          maxAlive: 3,
+          spawnInterval: 0.05,
+          rhythmBpm: 120,
+        },
+      },
+    },
+  },
+
+  // 9. Skill: Target Switching (Switchtrack)
+  {
+    item: {
+      id: 'skill-switchtrack',
+      name: 'Target Switching (Switchtrack)',
+      nameTh: 'สลับเป้าต่อเนื่อง (Switchtrack)',
+      description: '4 strafing targets with 120 HP each. Beam one down and snap immediately to the next within 0.9s for +250 Switch Bonus.',
+      descriptionTh: 'เป้าเคลื่อนที่ 4 ตัว (ตัวละ 120 HP) ลากยิงให้แตกแล้วสะบัดข้ามไปตัวถัดไปทันทีภายใน 0.9 วิ รับโบนัส +250',
+      category: 'skill',
+      subMode: 'switchtrack',
+      type: 'aim',
+      mapId: 'tracking',
+      shareCode: 'ga20000000000009',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Target Switching', mapTheme: 'tracking' },
+        environment: { skyColor: '#132030', fogColor: '#0e1722', arenaSize: [30, 28] },
+        playerSpawn: { position: [0, 0, 8.0], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'sw1', kind: 'area', position: [-6.0, 0, -5.0], size: [2.5, 0, 2.0], actorTemplateId: 'switch_bot' },
+          { id: 'sw2', kind: 'area', position: [-2.0, 0, -6.5], size: [2.5, 0, 2.0], actorTemplateId: 'switch_bot' },
+          { id: 'sw3', kind: 'area', position: [2.0, 0, -6.5], size: [2.5, 0, 2.0], actorTemplateId: 'switch_bot' },
+          { id: 'sw4', kind: 'area', position: [6.0, 0, -5.0], size: [2.5, 0, 2.0], actorTemplateId: 'switch_bot' },
+        ],
+        actors: [
+          {
+            id: 'switch_bot',
+            hp: 120,
+            armor: 0,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.5, distance: 3.0, counterStrafe: false },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+        ],
+        rules: {
+          duration: 60,
+          scoring: 'clicking',
+          weapon: 'phantom',
+          playerMovable: false,
+          maxAlive: 4,
+          spawnInterval: 0.08,
+          targetSwitchMode: true,
+        },
+      },
+    },
+  },
+
+  // 10. Skill: 360° / Vertical Air Tracking
+  {
+    item: {
+      id: 'skill-airtrack',
+      name: '360° Vertical Air Tracking',
+      nameTh: 'ลากเป้ากลางอากาศ (Air Tracking)',
+      description: 'High-amplitude flying & bouncing sphere across wide horizontal and vertical arcs. Builds smooth vertical thumb & gyro control.',
+      descriptionTh: 'เป้าบินลอยขึ้น-ลงและโค้งมุมกว้าง ฝึกคุมนิ้วแนวตั้งและไจโรสโคปให้ลากเกาะเป้านิ่งๆ',
+      category: 'skill',
+      subMode: 'airtrack',
+      type: 'aim',
+      mapId: 'tracking',
+      shareCode: 'ga20000000000010',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Air Tracking', mapTheme: 'tracking' },
+        environment: { skyColor: '#122133', fogColor: '#0b1623', arenaSize: [30, 28] },
+        playerSpawn: { position: [0, 0, 5.0], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'at1', kind: 'fixed', position: [0, 2.5, -5.8], actorTemplateId: 'air_track_orb' },
+        ],
+        actors: [
+          {
+            id: 'air_track_orb',
+            hp: 99999,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.36 },
+            behaviors: [
+              { kind: 'air', speed: 4.8, distance: 6.2, verticalRange: 2.1 },
+            ],
+          },
+        ],
+        rules: {
+          duration: 45,
+          scoring: 'tracking',
+          weapon: 'phantom',
+          playerMovable: false,
+          targetsInvincible: true,
+          maxAlive: 1,
+        },
+      },
+    },
+  },
+
+  // 11. Mobile Specialty: Gyro-Only Micro-Adjust & Circle Track
+  {
+    item: {
+      id: 'skill-gyro-micro',
+      name: 'Gyro-Only Micro & Circle Track',
+      nameTh: 'ฝึกไจโรล้วน (Gyro Micro & Circle)',
+      description: 'Locks touch-swipe look while training smooth orbital micro-tracking with your device Gyroscope (toggle Touch Assist anytime in HUD).',
+      descriptionTh: 'ล็อกการปัดนิ้วชั่วคราวเพื่อบังคับใช้ Gyroscope ล้วนๆ ลากตามเป้าวงกลมขนาดเล็ก (กดสลับปัดนิ้วได้บน HUD)',
+      category: 'skill',
+      subMode: 'gyro',
+      type: 'aim',
+      mapId: 'tracking',
+      shareCode: 'ga20000000000011',
+      defaultRank: 'off',
+    },
+    scene: {
+      authorNickname: 'GoodAim Valm',
+      doc: {
+        schemaVersion: 2,
+        meta: { name: 'Gyro Micro Track', mapTheme: 'tracking' },
+        environment: { skyColor: '#0f1f2b', fogColor: '#0a141d', arenaSize: [24, 24] },
+        playerSpawn: { position: [0, 0, 5.2], yaw: 0 },
+        blocks: [],
+        spawners: [
+          { id: 'gy1', kind: 'fixed', position: [0, 2.0, -5.2], actorTemplateId: 'gyro_orb' },
+        ],
+        actors: [
+          {
+            id: 'gyro_orb',
+            hp: 99999,
+            armor: 0,
+            body: { shape: 'sphere', radius: 0.24 },
+            behaviors: [
+              { kind: 'circle', speed: 2.6, distance: 2.5, verticalRange: 0.95 },
+            ],
+          },
+        ],
+        rules: {
+          duration: 45,
+          scoring: 'tracking',
+          weapon: 'phantom',
+          playerMovable: false,
+          targetsInvincible: true,
+          maxAlive: 1,
+          gyroOnlyMode: true,
+        },
+      },
+    },
+  },
 ];
 
 export function getScenarioById(id: string): ScenarioEntry | undefined {

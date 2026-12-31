@@ -51,6 +51,7 @@ export class UnifiedInputController {
   private aimPointers = new Map<number, TrackedPointer>();
   private pendingTouchYaw = 0;
   private pendingTouchPitch = 0;
+  private touchLookScale = 1.0;
 
   private getSensitivity: () => SensitivitySettings;
   private getZoom: () => number;
@@ -80,6 +81,10 @@ export class UnifiedInputController {
     this.onPointerLockChangeBound = () => {
       this.pointerLocked = document.pointerLockElement !== null;
     };
+  }
+
+  setTouchLookScale(scale: number): void {
+    this.touchLookScale = Math.max(0, Math.min(1, scale));
   }
 
   attach(): void {
@@ -223,9 +228,9 @@ export class UnifiedInputController {
     this.pendingMouseX = 0;
     this.pendingMouseY = 0;
 
-    // Touch delta
-    const touchYaw = this.pendingTouchYaw;
-    const touchPitch = this.pendingTouchPitch;
+    // Touch delta (attenuated or locked during Gyro-Only drills)
+    const touchYaw = this.pendingTouchYaw * this.touchLookScale;
+    const touchPitch = this.pendingTouchPitch * this.touchLookScale;
     this.pendingTouchYaw = 0;
     this.pendingTouchPitch = 0;
 

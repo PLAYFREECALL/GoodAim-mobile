@@ -1,3 +1,4 @@
+import { buildDailyChallenge } from '@scenarios/dailyChallenge';
 import { ENEMY_RANKS, RANK_ORDER, REACTION_WINDOW_BY_RANK } from '@sim/rulesets/drills';
 import { PLAYABLE_WEAPONS, WEAPON_SPECS } from '@sim/rulesets/weapons';
 import type { RoundConfigOverride } from '@sim/round';
@@ -10,11 +11,15 @@ import { ICONS } from './icons';
 
 export interface LobbyCallbacks {
   onStartScenario: (entry: ScenarioEntry, override: RoundConfigOverride) => void;
+  onStartDailyChallenge: () => void;
   onStartPlaylist: (playlistId: string) => void;
+  onOpenCustomBuilder: (editId?: string) => void;
+  onDeleteCustomDrill: (id: string) => void;
   onOpenSettings: (initialTab?: 'basic' | 'hud' | 'audiovideo' | 'agents' | 'sensitivity' | 'crosshair' | 'packs') => void;
   onOpenHudEditor: () => void;
   onImportScenarioJson: (jsonText: string) => void;
   onToggleFullscreen?: () => void;
+  onToast?: (msg: string) => void;
 }
 
 export class LobbyView {
@@ -34,6 +39,8 @@ export class LobbyView {
   private rank: EnemyRank = 'off';
   private weapon: WeaponId = 'vandal';
   private headshotsOnly = false;
+  private rhythmBpm = 120;
+  private gyroTouchLock = true;
 
   constructor(
     root: HTMLElement,
@@ -88,11 +95,48 @@ export class LobbyView {
     this.botMoving = Boolean(sel.scene.doc.rules.botMoving);
     this.playerMovable = Boolean(sel.scene.doc.rules.playerMovable);
     this.headshotsOnly = Boolean(sel.scene.doc.rules.headshotsOnly);
+    this.rhythmBpm = sel.scene.doc.rules.rhythmBpm ?? 120;
+    this.gyroTouchLock = Boolean(sel.scene.doc.rules.gyroOnlyMode);
   }
 
   private getModeRuleNote(entry: ScenarioEntry, lang: 'th' | 'en'): string {
     const rules = entry.scene.doc.rules;
     const isMovable = entry.item.configurablePractice ? this.playerMovable : rules.playerMovable;
+    if (rules.spikeMode === 'retake') {
+      return lang === 'th'
+        ? 'เงื่อนไข: เคลียร์บอทกันไซต์ให้หมดทั้ง 5 ตัว เพื่อกู้ Spike ให้ทันภายใน 45 วินาที'
+        : 'Rule: Eliminate all 5 site defenders to auto-defuse the Spike before 45s detonation.';
+    }
+    if (rules.spikeMode === 'defend') {
+      return lang === 'th'
+        ? 'เงื่อนไข: ยืนกัน Spike บนไซต์ให้รอดครบ 45 วินาทีจากเวฟศัตรูที่บุกเข้ามา'
+        : 'Rule: Survive and defend the planted Spike for 45s against incoming retaker waves.';
+    }
+    if (rules.missVanish) {
+      return lang === 'th'
+        ? 'เงื่อนไข: ยิงพลาดนัดแรก = บอทหลบหายทันที! เน้นเล็งให้ชัวร์ก่อนลั่นไก'
+        : 'Rule: Miss 1 shot and the target vanishes! Focus on calm first-bullet precision.';
+    }
+    if (rules.spidershot) {
+      return lang === 'th'
+        ? 'เงื่อนไข: สลับยิงเป้ากลางสีฟ้า → เป้ารอบนอกสีทอง → เป้ากลาง เพื่อฝึกดึงเป้ารีเซ็ต'
+        : 'Rule: Alternate cyan center anchor orb and random outer orbs to train flick reset.';
+    }
+    if (rules.rhythmBpm && rules.rhythmBpm > 0) {
+      return lang === 'th'
+        ? `เงื่อนไข: ยิงให้ตรงจังหวะเมโทรนอม ${this.rhythmBpm} BPM เพื่อรับโบนัส ON-BEAT +350`
+        : `Rule: Fire in sync with the ${this.rhythmBpm} BPM metronome for +350 ON-BEAT bonus.`;
+    }
+    if (rules.gyroOnlyMode) {
+      return lang === 'th'
+        ? 'เงื่อนไข: ล็อกการปัดนิ้วชั่วคราว ฝึกเอียงเครื่องใช้ Gyroscope ล้วนลากตามเป้าวงกลม'
+        : 'Rule: Touch-swipe look locked — tilt device to track the micro orbital orb with pure Gyro.';
+    }
+    if (rules.targetSwitchMode) {
+      return lang === 'th'
+        ? 'เงื่อนไข: ยิงบอทเคลื่อนที่ 4 ตัว (120 HP) แล้วสะบัดข้ามเป้าถัดไปใน 0.9 วิ รับโบนัส +250'
+        : 'Rule: Beam moving 120 HP bots & snap to the next within 0.9s for +250 Switch Bonus.';
+    }
     if (rules.reactionMode) {
       return lang === 'th'
         ? 'เงื่อนไข: ล็อกจุดยืน ดักมุมยิงทันทีเมื่อบอทโผล่ (ห้ามยิงก่อน)'
@@ -105,8 +149,8 @@ export class LobbyView {
     }
     if (rules.scoring === 'tracking') {
       return lang === 'th'
-        ? 'เงื่อนไข: ล็อกจุดยืน ลากเป้าเกาะบอท ADAD ต่อเนื่อง'
-        : 'Rule: Stationary. Track the ADAD target continuously.';
+        ? 'เงื่อนไข: ล็อกจุดยืน ลากเป้าเกาะเป้าหมายอย่างต่อเนื่องให้นิ่งที่สุด'
+        : 'Rule: Stationary. Track the moving target continuously as smoothly as possible.';
     }
     if (rules.antiFlash) {
       return lang === 'th'
@@ -126,8 +170,11 @@ export class LobbyView {
   render(): void {
     const settings = this.store.get();
     const lang = settings.basic.language;
+    const isTh = lang === 'th';
     const selected = this.getSelected();
     const list = this.scenarios.filter((s) => s.item.category === this.activeCategory);
+    const daily = buildDailyChallenge(this.scenarios);
+    const dailyBest = this.store.getDailyBestScore(daily.dateKey);
 
     const tabs: { id: TrainingCategory; label: string }[] = [
       { id: 'free', label: t(lang, 'tabFree') },
@@ -149,12 +196,13 @@ export class LobbyView {
         <div class="lobby-actions">
           ${
             !nativeDevice.isNativeAndroid() && (isWebFullscreenSupported() || isIosBrowserTab())
-              ? `<button class="btn-secondary btn-ico" data-act="fullscreen" title="Fullscreen">${ICONS.fullscreen}<span>${lang === 'th' ? 'เต็มจอ' : 'Full'}</span></button>`
+              ? `<button class="btn-secondary btn-ico" data-act="fullscreen" title="Fullscreen">${ICONS.fullscreen}<span>${isTh ? 'เต็มจอ' : 'Full'}</span></button>`
               : ''
           }
-          <button class="btn-secondary btn-ico" data-act="benchmark">${ICONS.benchmark}<span>${lang === 'th' ? 'วัดระดับ' : 'Benchmark'}</span></button>
+          <button class="btn-secondary btn-ico" data-act="builder">${ICONS.builderSliders}<span>${isTh ? 'สร้างด่าน' : 'Builder'}</span></button>
+          <button class="btn-secondary btn-ico" data-act="benchmark">${ICONS.benchmark}<span>${isTh ? 'วัดระดับ' : 'Benchmark'}</span></button>
           <button class="btn-secondary btn-ico btn-teal" data-act="packs">${ICONS.packDownload}<span>${t(lang, 'packsBtn')}</span></button>
-          <button class="btn-secondary btn-ico" data-act="hud">${ICONS.hudGrid}<span>${lang === 'th' ? 'เลย์เอาต์' : 'HUD'}</span></button>
+          <button class="btn-secondary btn-ico" data-act="hud">${ICONS.hudGrid}<span>${isTh ? 'เลย์เอาต์' : 'HUD'}</span></button>
           <button class="btn-secondary btn-ico" data-act="crosshair">${ICONS.crosshair}<span>${t(lang, 'setCrosshair')}</span></button>
           <button class="btn-primary btn-ico" data-act="settings">${ICONS.settings}<span>${t(lang, 'settings')}</span></button>
           <input type="file" id="openvaim-file-input" accept=".json" class="hidden" />
@@ -174,26 +222,36 @@ export class LobbyView {
               .join('')}
           </div>
           <div class="lobby-tabs-footer">
-            <button class="rail-util-btn" data-act="playlist">${ICONS.playlist}<span>${lang === 'th' ? 'Playlist ซ้อม' : 'Warmup'}</span></button>
-            <button class="rail-util-btn" data-act="import">${ICONS.importFile}<span>${lang === 'th' ? 'นำเข้า JSON' : 'Import JSON'}</span></button>
+            <button class="rail-util-btn rail-warmup-btn" data-act="playlist">${ICONS.playlist}<span>${isTh ? 'Warm-Up 0→100%' : 'Warm-Up 0→100%'}</span></button>
+            <button class="rail-util-btn" data-act="builder">${ICONS.builderSliders}<span>${isTh ? '+ สร้างด่านเอง' : '+ Custom Drill'}</span></button>
+            <button class="rail-util-btn" data-act="import">${ICONS.importFile}<span>${isTh ? 'นำเข้า JSON' : 'Import JSON'}</span></button>
           </div>
         </nav>
 
         <section class="lobby-cards" aria-label="Scenario List">
+          <article class="daily-banner" data-act="daily">
+            <div class="daily-banner-left">
+              <div class="daily-kicker">${ICONS.dailyCalendar}<span>${isTh ? 'ภารกิจประจำวัน (DAILY CHALLENGE)' : 'DAILY CHALLENGE'}</span><span class="daily-seed">${daily.seedLabel}</span></div>
+              <div class="daily-title">${isTh ? daily.entry.item.nameTh : daily.entry.item.name}</div>
+              <div class="daily-sub">${dailyBest > 0 ? `${isTh ? 'สถิติวันนี้' : "Today's Best"}: ${dailyBest.toLocaleString()}` : isTh ? 'Seed คงที่เหมือนกันทุกคน • กดเพื่อท้าทายเลย' : 'Same fixed seed for everyone today • Tap to play'}</div>
+            </div>
+            <button class="btn-primary daily-play-btn" data-act="daily">${ICONS.play}<span>${isTh ? 'เล่น' : 'PLAY'}</span></button>
+          </article>
+
           ${list
             .map((entry) => {
               const isSel = entry.item.id === selected.item.id;
               const best = this.store.getBestScore(entry.item.id, entry.item.defaultRank);
               const baseStats = this.store.getBaselineStats(entry.item.id, entry.item.defaultRank);
               const lastRun = baseStats.recent.length > 0 ? baseStats.recent[baseStats.recent.length - 1] : null;
-              const title = lang === 'th' ? entry.item.nameTh : entry.item.name;
-              const desc = lang === 'th' ? entry.item.descriptionTh : entry.item.description;
+              const title = isTh ? entry.item.nameTh : entry.item.name;
+              const desc = isTh ? entry.item.descriptionTh : entry.item.description;
               const rules = entry.scene.doc.rules;
-              const dur = rules.duration;
+              const dur = rules.spikeMode ? rules.spikeTimerSec ?? 45 : rules.duration;
               const movable = entry.item.configurablePractice && isSel ? this.playerMovable : rules.playerMovable;
               const scoreLabel = rules.reactionMode
                 ? baseStats.bestReactionMs > 0
-                  ? `${lang === 'th' ? 'เร็วสุด' : 'Best'}: ${baseStats.bestReactionMs}ms`
+                  ? `${isTh ? 'เร็วสุด' : 'Best'}: ${baseStats.bestReactionMs}ms`
                   : t(lang, 'noRecord')
                 : `${t(lang, 'bestScore')}: ${best > 0 ? best.toLocaleString() : t(lang, 'noRecord')}`;
               return `
@@ -211,10 +269,22 @@ export class LobbyView {
                   </div>
                   <div class="drill-card-desc">${desc}</div>
                   <div class="drill-tags">
-                    <span class="drill-tag ${movable ? 'mode-move' : 'mode-lock'}">${movable ? ICONS.moveArrows : ICONS.aimLock}<span>${movable ? (lang === 'th' ? 'เดิน + เล็ง' : 'MOVE + AIM') : (lang === 'th' ? 'AIM LOCK' : 'AIM LOCK')}</span></span>
+                    <span class="drill-tag ${movable ? 'mode-move' : 'mode-lock'}">${movable ? ICONS.moveArrows : ICONS.aimLock}<span>${movable ? (isTh ? 'เดิน + เล็ง' : 'MOVE + AIM') : 'AIM LOCK'}</span></span>
                     <span class="drill-tag">${entry.item.mapId}</span>
-                    <span class="drill-tag">${rules.reactionMode ? `${rules.reactionTrials ?? 15} ${lang === 'th' ? 'รอบ' : 'trials'}` : dur > 0 ? `${dur}s` : t(lang, 'unlimited')}</span>
+                    <span class="drill-tag">${rules.reactionMode ? `${rules.reactionTrials ?? 15} ${isTh ? 'รอบ' : 'trials'}` : dur > 0 ? `${dur}s` : t(lang, 'unlimited')}</span>
                     <span class="drill-tag">${WEAPON_SPECS[rules.weapon].name}</span>
+                    ${rules.spikeMode === 'retake' ? '<span class="drill-tag accent">RETAKE</span>' : ''}
+                    ${rules.spikeMode === 'defend' ? '<span class="drill-tag accent">DEFEND</span>' : ''}
+                    ${rules.missVanish ? '<span class="drill-tag accent">MISS=VANISH</span>' : ''}
+                    ${rules.spidershot ? '<span class="drill-tag accent">SPIDERSHOT</span>' : ''}
+                    ${entry.item.subMode === 'dynamic' ? '<span class="drill-tag accent">PASU / B180</span>' : ''}
+                    ${rules.targetSwitchMode ? '<span class="drill-tag accent">SWITCHTRACK</span>' : ''}
+                    ${entry.item.subMode === 'airtrack' ? '<span class="drill-tag accent">AIR 360°</span>' : ''}
+                    ${entry.item.subMode === 'duel' ? '<span class="drill-tag accent">1v1 DUEL</span>' : ''}
+                    ${entry.item.subMode === 'sniper' ? '<span class="drill-tag accent">OPERATOR</span>' : ''}
+                    ${rules.rhythmBpm ? `<span class="drill-tag accent">${rules.rhythmBpm} BPM</span>` : ''}
+                    ${rules.gyroOnlyMode ? '<span class="drill-tag accent">GYRO ONLY</span>' : ''}
+                    ${entry.item.isCustom ? '<span class="drill-tag accent">CUSTOM</span>' : ''}
                     ${rules.reactionMode ? '<span class="drill-tag accent">REACTION</span>' : ''}
                     ${rules.requiredHitsToKill && rules.requiredHitsToKill > 1 ? `<span class="drill-tag accent">${rules.requiredHitsToKill}-SHOT</span>` : ''}
                     ${entry.item.subMode === 'micro' ? '<span class="drill-tag accent">MICRO</span>' : ''}
@@ -231,6 +301,49 @@ export class LobbyView {
           <div class="config-heading">${t(lang, 'trainingSettings')}</div>
           <div class="lobby-config-scroll">
           <div class="mode-rule-note">${this.getModeRuleNote(selected, lang)}</div>
+
+          ${
+            selected.scene.doc.rules.rhythmBpm
+              ? `
+            <div class="config-row">
+              <div class="config-label"><span>${isTh ? 'จังหวะเมโทรนอม (BPM)' : 'Metronome BPM'}</span><span style="color:var(--val-cyan);">${this.rhythmBpm} BPM</span></div>
+              <div class="seg-group">
+                ${[90, 120, 140, 160]
+                  .map(
+                    (bpm) =>
+                      `<button class="seg-btn ${this.rhythmBpm === bpm ? 'active' : ''}" data-bpm="${bpm}">${bpm}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          ${
+            selected.scene.doc.rules.gyroOnlyMode
+              ? `
+            <div class="config-row">
+              <div class="config-label"><span>${isTh ? 'โหมดฝึกไจโร' : 'Gyro Focus Mode'}</span></div>
+              <div class="seg-group">
+                <button class="seg-btn ${this.gyroTouchLock ? 'active' : ''}" data-gyrolock="1">${isTh ? 'ล็อกปัดนิ้ว (ไจโรล้วน)' : 'Lock Touch'}</button>
+                <button class="seg-btn ${!this.gyroTouchLock ? 'active' : ''}" data-gyrolock="0">${isTh ? 'เปิดนิ้วช่วย (15%)' : 'Touch Assist'}</button>
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          ${
+            selected.item.isCustom
+              ? `
+            <div class="config-row" style="display:flex;gap:6px;">
+              <button class="btn-secondary btn-ico" style="flex:1;justify-content:center;" id="lobby-copy-custom-code">${ICONS.copyCode}<span>${isTh ? 'คัดลอกโค้ดแชร์' : 'Share Code'}</span></button>
+              <button class="btn-secondary btn-ico" id="lobby-del-custom" style="color:var(--val-red);">${ICONS.trash}<span>${isTh ? 'ลบ' : 'Del'}</span></button>
+            </div>
+          `
+              : ''
+          }
 
           ${
             selected.item.configurablePractice
@@ -272,10 +385,10 @@ export class LobbyView {
             </div>
 
             <div class="config-row">
-              <div class="config-label"><span>${lang === 'th' ? 'การเคลื่อนที่ผู้เล่น' : 'Player Movement'}</span></div>
+              <div class="config-label"><span>${isTh ? 'การเคลื่อนที่ผู้เล่น' : 'Player Movement'}</span></div>
               <div class="seg-group">
-                <button class="seg-btn ${!this.playerMovable ? 'active' : ''}" data-pmove="0">${lang === 'th' ? 'ล็อกจุดยืน' : 'Fixed'}</button>
-                <button class="seg-btn ${this.playerMovable ? 'active' : ''}" data-pmove="1">${lang === 'th' ? 'เดินอิสระ' : 'Free'}</button>
+                <button class="seg-btn ${!this.playerMovable ? 'active' : ''}" data-pmove="0">${isTh ? 'ล็อกจุดยืน' : 'Fixed'}</button>
+                <button class="seg-btn ${this.playerMovable ? 'active' : ''}" data-pmove="1">${isTh ? 'เดินอิสระ' : 'Free'}</button>
               </div>
             </div>
           `
@@ -287,7 +400,7 @@ export class LobbyView {
               ? `
             <div class="config-row">
               <div class="config-label">
-                <span>${lang === 'th' ? 'ระดับความไว (5 Tiers)' : 'Reaction Tier (5 Modes)'}</span>
+                <span>${isTh ? 'ระดับความไว (5 Tiers)' : 'Reaction Tier (5 Modes)'}</span>
                 <span style="color:${ENEMY_RANKS[this.rank].color}">${Math.round((REACTION_WINDOW_BY_RANK[this.rank] ?? 0.55) * 1000)}ms</span>
               </div>
               <div class="seg-group">
@@ -314,11 +427,11 @@ export class LobbyView {
             <div class="config-row">
               <div class="config-label">
                 <span>${t(lang, 'enemyRank')}</span>
-                <span style="color:${ENEMY_RANKS[this.rank].color}">${lang === 'th' ? ENEMY_RANKS[this.rank].labelTh : ENEMY_RANKS[this.rank].label}</span>
+                <span style="color:${ENEMY_RANKS[this.rank].color}">${isTh ? ENEMY_RANKS[this.rank].labelTh : ENEMY_RANKS[this.rank].label}</span>
               </div>
               <select class="val-select" id="lobby-rank-select">
                 ${RANK_ORDER.map(
-                  (rk) => `<option value="${rk}" ${rk === this.rank ? 'selected' : ''}>${lang === 'th' ? ENEMY_RANKS[rk].labelTh : ENEMY_RANKS[rk].label}</option>`,
+                  (rk) => `<option value="${rk}" ${rk === this.rank ? 'selected' : ''}>${isTh ? ENEMY_RANKS[rk].labelTh : ENEMY_RANKS[rk].label}</option>`,
                 ).join('')}
               </select>
             </div>
@@ -341,15 +454,15 @@ export class LobbyView {
             </button>
             <button class="val-choice ${settings.basic.infiniteAmmo ? 'active' : ''}" id="lobby-inf-ammo">
               <span class="val-diamond"></span>
-              <span>${lang === 'th' ? 'กระสุนไม่จำกัด' : 'Infinite Ammo'}</span>
+              <span>${isTh ? 'กระสุนไม่จำกัด' : 'Infinite Ammo'}</span>
             </button>
             <button class="val-choice ${settings.basic.recoilEnabled ? 'active' : ''}" id="lobby-recoil">
               <span class="val-diamond"></span>
-              <span>${lang === 'th' ? 'แรงดีดปืน' : 'Recoil'}</span>
+              <span>${isTh ? 'แรงดีดปืน' : 'Recoil'}</span>
             </button>
             <button class="val-choice ${settings.basic.playerInvincible ? 'active' : ''}" id="lobby-god">
               <span class="val-diamond"></span>
-              <span>${lang === 'th' ? 'อมตะ' : 'No Death'}</span>
+              <span>${isTh ? 'อมตะ' : 'No Death'}</span>
             </button>
           </div>
           </div>
@@ -369,6 +482,8 @@ export class LobbyView {
   }
 
   private bindEvents(selected: ScenarioEntry): void {
+    const isTh = this.store.get().basic.language === 'th';
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {
       btn.onclick = () => {
         const cat = btn.dataset.cat as TrainingCategory;
@@ -391,6 +506,29 @@ export class LobbyView {
           this.render();
         }
       };
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-bpm]').forEach((btn) => {
+      btn.onclick = () => {
+        this.rhythmBpm = Number(btn.dataset.bpm);
+        this.render();
+      };
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-gyrolock]').forEach((btn) => {
+      btn.onclick = () => {
+        this.gyroTouchLock = btn.dataset.gyrolock === '1';
+        this.render();
+      };
+    });
+
+    this.root.querySelector('#lobby-copy-custom-code')?.addEventListener('click', () => {
+      void navigator.clipboard?.writeText(selected.item.shareCode);
+      this.callbacks.onToast?.(isTh ? 'คัดลอกโค้ดแชร์ด่านแล้ว!' : 'Copied custom drill share code!');
+    });
+
+    this.root.querySelector('#lobby-del-custom')?.addEventListener('click', () => {
+      this.callbacks.onDeleteCustomDrill(selected.item.id);
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-goal]').forEach((btn) => {
@@ -471,13 +609,16 @@ export class LobbyView {
           infiniteAmmo: basic.infiniteAmmo,
           recoilEnabled: basic.recoilEnabled,
           playerInvincible: basic.playerInvincible,
+          rhythmBpm: selected.scene.doc.rules.rhythmBpm ? this.rhythmBpm : undefined,
+          gyroTouchLock: selected.scene.doc.rules.gyroOnlyMode ? this.gyroTouchLock : undefined,
         });
       };
     }
 
     const fileInput = this.root.querySelector<HTMLInputElement>('#openvaim-file-input');
-    this.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
-      btn.onclick = () => {
+    this.root.querySelectorAll<HTMLElement>('[data-act]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const act = btn.dataset.act;
         if (act === 'settings') this.callbacks.onOpenSettings('basic');
         else if (act === 'crosshair') this.callbacks.onOpenSettings('crosshair');
@@ -485,6 +626,8 @@ export class LobbyView {
         else if (act === 'hud') this.callbacks.onOpenHudEditor();
         else if (act === 'playlist') this.callbacks.onStartPlaylist('warmup-daily');
         else if (act === 'benchmark') this.callbacks.onStartPlaylist('baseline-benchmark');
+        else if (act === 'daily') this.callbacks.onStartDailyChallenge();
+        else if (act === 'builder') this.callbacks.onOpenCustomBuilder();
         else if (act === 'import') fileInput?.click();
         else if (act === 'fullscreen') this.callbacks.onToggleFullscreen?.();
       };

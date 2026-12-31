@@ -918,6 +918,43 @@ export class Engine3D {
       }
     }
 
+    // Tactical planted Spike beacon visual when in Retake / Defend Spike modes
+    if (doc.rules.spikeMode) {
+      const [spX, spY, spZ] = doc.rules.spikePosition ?? [0, 0, -4.5];
+      const spikeGroup = new THREE.Group();
+      spikeGroup.position.set(spX, spY, spZ);
+      const baseMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.24, 0.52, 8),
+        new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.3 }),
+      );
+      baseMesh.position.y = 0.26;
+      spikeGroup.add(baseMesh);
+      const coreMesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.14, 0),
+        new THREE.MeshStandardMaterial({
+          color: '#ff4655',
+          emissive: '#ff4655',
+          emissiveIntensity: 1.4,
+          roughness: 0.2,
+        }),
+      );
+      coreMesh.position.y = 0.64;
+      spikeGroup.add(coreMesh);
+      const ringMesh = new THREE.Mesh(
+        new THREE.RingGeometry(0.42, 0.52, 24),
+        new THREE.MeshBasicMaterial({
+          color: '#ff4655',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.65,
+        }),
+      );
+      ringMesh.rotation.x = -Math.PI / 2;
+      ringMesh.position.y = 0.02;
+      spikeGroup.add(ringMesh);
+      this.arenaGroup.add(spikeGroup);
+    }
+
     // Perimeter walls with textured concrete/architectural paneling
     const wallH = 5.4;
     const wallHex = theme === 'ascent' ? '#b8835c' : theme === 'boxyard' ? '#3d4a5c' : '#3a4759';
@@ -1217,14 +1254,25 @@ export class Engine3D {
     });
 
     if (bot.shape === 'sphere') {
+      const palette: Record<string, [string, string]> = {
+        center: ['#18e2b5', '#0d9488'],
+        outer: ['#facc15', '#f59e0b'],
+        air: ['#fb923c', '#ea580c'],
+        gyro: ['#22d3ee', '#0284c7'],
+        rhythm: ['#c084fc', '#9333ea'],
+        default: ['#facc15', '#f59e0b'],
+      };
+      const [baseHex, emHex] = palette[bot.orbRole ?? 'default'] ?? palette.default;
       const headMat = new THREE.MeshStandardMaterial({
-        color: '#facc15',
-        emissive: '#f59e0b',
+        color: baseHex,
+        emissive: emHex,
         emissiveIntensity: 0.55,
         roughness: 0.25,
         metalness: 0.1,
       });
       const sphere = new THREE.Mesh(this.orbGeo, headMat);
+      const scale = Math.max(0.35, (bot.radius * (bot.headScale ?? 1)) / 0.36);
+      sphere.scale.setScalar(scale);
       group.add(sphere);
       return {
         group,
@@ -1867,6 +1915,9 @@ export class Engine3D {
       if (bot.hitFlashTimer > 0) {
         bundle.headMat.emissive.set('#ff4655');
         bundle.headMat.emissiveIntensity = 0.8;
+      } else if (bundle.shape === 'sphere' && round.rhythmBpm > 0) {
+        bundle.headMat.emissive.set('#a855f7');
+        bundle.headMat.emissiveIntensity = 0.45 + round.rhythmBeatPulse * 0.95;
       } else if (bundle.shape === 'humanoid') {
         if (bundle.agentKey === 'procedural') {
           bundle.headMat.emissive.set('#1e3a5f');

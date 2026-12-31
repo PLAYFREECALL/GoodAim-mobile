@@ -45,7 +45,7 @@ export type HitZone = 'head' | 'body' | 'legs';
 
 export type Stance = 'walk' | 'run' | 'air' | 'crouch';
 
-export type BotArchetype = 'still' | 'strafe' | 'peek' | 'rusher' | 'orb';
+export type BotArchetype = 'still' | 'strafe' | 'peek' | 'rusher' | 'orb' | 'air' | 'circle' | 'duel';
 
 export type TrainingCategory = 'free' | 'shooting' | 'agent' | 'skill' | 'attack_defense';
 
@@ -70,11 +70,12 @@ export interface ScenarioSpawner {
 }
 
 export interface ScenarioActorBehavior {
-  kind: 'respawn' | 'shooter' | 'strafe' | 'cross' | 'patrol' | 'flash';
+  kind: 'respawn' | 'shooter' | 'strafe' | 'cross' | 'patrol' | 'flash' | 'air' | 'circle' | 'duel';
   mode?: 'never' | 'reSpawner' | 'inPlace';
   delay?: number;
   speed?: number;
   distance?: number;
+  verticalRange?: number;
   counterStrafe?: boolean;
   waypoints?: [number, number, number][];
   flashInterval?: number;
@@ -87,6 +88,7 @@ export interface ScenarioActorTemplate {
   body: {
     shape: 'humanoid' | 'sphere';
     radius?: number;
+    headScale?: number;
     weapon?: WeaponId;
     look?: string;
   };
@@ -115,6 +117,26 @@ export interface ScenarioRules {
   reactionTrials?: number;
   /** Double Shot / multi-hit burst mode: requires exact N valid hits to eliminate each bot */
   requiredHitsToKill?: number;
+  /** Miss = Vanish / One-Chance Peek: bot escapes after N consecutive missed shots */
+  missVanish?: boolean;
+  missVanishMaxMisses?: number;
+  /** Spidershot: alternates between center anchor orb and random peripheral orb */
+  spidershot?: boolean;
+  /** Target Switching (Switchtrack): bonus for rapid transitions between moving targets */
+  targetSwitchMode?: boolean;
+  /** Aim Rhythm: metronome BPM (90/120/140/160) with on-beat hit window bonus */
+  rhythmBpm?: number;
+  /** Gyro-Only / Micro-Adjust drill: locks or attenuates touch swipes to force pure gyro aim */
+  gyroOnlyMode?: boolean;
+  /** Tactical Spike objective mode (Retake or Post-Plant Defend) */
+  spikeMode?: 'retake' | 'defend';
+  spikeTimerSec?: number;
+  spikePosition?: [number, number, number];
+  /** Optional hitbox head/orb scale override (0.6..1.6, default 1.0) */
+  headScale?: number;
+  /** Deterministic seed for Daily Challenge */
+  fixedSeed?: number;
+  dailyDateKey?: string;
 }
 
 export interface ScenarioDoc {
@@ -158,16 +180,29 @@ export interface ScenarioItem {
     | 'aimrush'
     | 'preaim'
     | 'retake'
+    | 'defend'
     | 'hold'
     | 'reaction'
     | 'doubleshot'
     | 'micro'
-    | 'benchmark';
+    | 'benchmark'
+    | 'spidershot'
+    | 'dynamic'
+    | 'switchtrack'
+    | 'airtrack'
+    | 'vanish'
+    | 'duel'
+    | 'sniper'
+    | 'rhythm'
+    | 'gyro'
+    | 'daily'
+    | 'custom';
   type: 'aim' | 'hold' | 'basic' | 'flash' | 'moment';
   mapId: string;
   shareCode: string;
   defaultRank: EnemyRank;
   configurablePractice?: boolean;
+  isCustom?: boolean;
 }
 
 export interface ScenarioEntry {
@@ -188,6 +223,8 @@ export interface ShotTelemetry {
   zone?: HitZone;
   damage: number;
   killed: boolean;
+  onBeat?: boolean;
+  aimBias?: 'overshoot' | 'undershoot' | 'center';
 }
 
 export interface ReplaySample {
@@ -206,6 +243,15 @@ export interface ReplayShotEvent {
   tz: number;
   hit: boolean;
   headshot: boolean;
+}
+
+export interface AdaptiveHint {
+  weakness: 'overshoot' | 'undershoot' | 'accuracy' | 'speed' | 'headshot' | 'tracking' | 'movement' | 'balanced';
+  recommendedScenarioId: string;
+  titleTh: string;
+  titleEn: string;
+  reasonTh: string;
+  reasonEn: string;
 }
 
 export interface RoundResult {
@@ -228,6 +274,15 @@ export interface RoundResult {
   flashesBlinded: number;
   elapsedSeconds: number;
   playerDied: boolean;
+  vanishMisses?: number;
+  rhythmBpm?: number;
+  rhythmOnBeatHits?: number;
+  rhythmTotalHits?: number;
+  spikeOutcome?: 'defused' | 'defended' | 'detonated' | 'failed';
+  overshootPct?: number;
+  undershootPct?: number;
+  dailyDateKey?: string;
+  adaptiveHint?: AdaptiveHint;
   shotsLog: ShotTelemetry[];
   replay: {
     samples: ReplaySample[];

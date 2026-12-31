@@ -7,6 +7,7 @@ export interface HitTarget {
   position: Vec3; // feet for humanoid, center for sphere
   radius: number;
   crouched?: boolean;
+  headScale?: number;
 }
 
 export interface HitscanResult {
@@ -90,7 +91,7 @@ function intersectTarget(
   target: HitTarget,
 ): { distance: number; zone: HitZone } | null {
   if (target.shape === 'sphere') {
-    const t = intersectRaySphere(origin, dir, target.position, target.radius);
+    const t = intersectRaySphere(origin, dir, target.position, target.radius * (target.headScale ?? 1));
     return t !== null ? { distance: t, zone: 'head' } : null;
   }
 
@@ -100,7 +101,7 @@ function intersectTarget(
     y: target.position.y + 1.66 - crouchDrop,
     z: target.position.z,
   };
-  const headRadius = 0.135;
+  const headRadius = 0.135 * (target.headScale ?? 1);
 
   const torsoBox: AABB = {
     minX: target.position.x - 0.23,
