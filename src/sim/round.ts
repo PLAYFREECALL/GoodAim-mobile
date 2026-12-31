@@ -537,12 +537,22 @@ export class DrillRoundEngine {
             }
 
             const rawDmg = computeWeaponDamage(spec, hitscan.distance, hitscan.zone);
+            const applyTagSlow =
+              doc.rules.scoring !== 'tracking' &&
+              !doc.rules.targetsInvincible &&
+              !this.isTargetSwitchMode;
             const res =
               this.requiredHitsToKill > 1
                 ? applyHitsToKillBot(bot, this.requiredHitsToKill, rawDmg, hitscan.zone)
                 : this.isReactionMode
                   ? applyHitsToKillBot(bot, 1, rawDmg, hitscan.zone)
-                  : applyDamageToBot(bot, rawDmg, Boolean(doc.rules.targetsInvincible), hitscan.zone);
+                  : applyDamageToBot(
+                      bot,
+                      rawDmg,
+                      Boolean(doc.rules.targetsInvincible),
+                      hitscan.zone,
+                      applyTagSlow,
+                    );
             damage = res.dealt;
             killed = res.killed;
 

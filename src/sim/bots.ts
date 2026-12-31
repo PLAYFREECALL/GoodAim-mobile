@@ -170,12 +170,15 @@ export function applyDamageToBot(
   damage: number,
   invincible = false,
   zone?: HitZone,
+  applyTagSlow = true,
 ): { dealt: number; killed: boolean } {
   bot.hitFlashTimer = 0.16;
   bot.lastHitZone = zone;
   bot.hitsTaken++;
-  // Authentic VALORANT tagging (hit-slow) when struck
-  bot.hitSlowTimer = MOVEMENT_RULES.hitSlow.duration;
+  // Authentic VALORANT tagging (hit-slow) when struck — disabled on tracking/invincible drills
+  if (applyTagSlow && !invincible) {
+    bot.hitSlowTimer = MOVEMENT_RULES.hitSlow.duration;
+  }
   if (invincible) {
     return { dealt: damage, killed: false };
   }

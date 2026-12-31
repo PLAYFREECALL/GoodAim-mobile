@@ -75,4 +75,31 @@ describe('128-tick VALORANT bot movement & tagging', () => {
     expect(bot.crouchRatio).toBeGreaterThan(0.95);
     expect(bot.position.x + bot.radius).toBeLessThanOrEqual(wall.minX + 0.05);
   });
+
+  it('does not apply hit-slow tagging on tracking or invincible bots', () => {
+    const rng = new ShotRandom(99);
+    const bot = createBot(1, { x: 0, y: 0, z: -8 }, 'strafe', 99999, 0, 0, 'off', rng, {
+      strafeSpeed: 5.4,
+      strafeRange: 5,
+    });
+    bot.strafePattern = 'wide';
+    bot.patternTimer = 5;
+    bot.strafeTimer = 5;
+    bot.strafePause = 0;
+    bot.strafeDir = 1;
+
+    for (let i = 0; i < 64; i++) {
+      stepBotsAndFlashes([bot], [], { x: 0, y: 0, z: 0 }, 1.75, 0, 0, 'off', [], rng, TICK_DT, 10, true);
+    }
+    const beforeSpeed = Math.hypot(bot.velX, bot.velZ);
+
+    // Invincible tracking bot shot -> hitSlowTimer MUST remain 0 and speed must NOT drop
+    applyDamageToBot(bot, 40, true, 'body', false);
+    expect(bot.hitSlowTimer).toBe(0);
+    for (let i = 0; i < 20; i++) {
+      stepBotsAndFlashes([bot], [], { x: 0, y: 0, z: 0 }, 1.75, 0, 0, 'off', [], rng, TICK_DT, 10, true);
+    }
+    const afterSpeed = Math.hypot(bot.velX, bot.velZ);
+    expect(afterSpeed).toBeGreaterThan(beforeSpeed * 0.92);
+  });
 });
