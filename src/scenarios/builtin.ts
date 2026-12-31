@@ -1,4 +1,5 @@
 import type { ScenarioEntry } from '@sim/types';
+import { ASCENT_A_ENVIRONMENT, ASCENT_A_SITE_BLOCKS } from './ascentMap';
 
 export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
   // 1. FREE PRACTICE (自由练习 — Kingdom Range from Screenshot 3)
@@ -511,14 +512,14 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
     },
   },
 
-  // 10. ATTACK / DEFENSE — ASCENT A-MAIN PRE-AIM (攻防训练)
+  // 10. ATTACK / DEFENSE — ASCENT A-MAIN PRE-AIM (攻防训练 — Real 6-Angle Site Clear)
   {
     item: {
       id: 'preaim-ascent-a',
       name: 'Ascent A-Main Pre-Aim',
       nameTh: 'บุกเคลียร์มุม A-Main (Pre-Aim)',
-      description: 'Clear every common defender angle (Dice, Gen, Tree, Heaven-drop) like a real VALORANT attack round.',
-      descriptionTh: 'ซ้อมวางเป้าระดับหัวและเคลียร์มุมยอดฮิตตอนบุกเข้าไซท์ A (กล่อง Dice, Generator, Tree) สไตล์ Ascent',
+      description: 'Structured 6-angle Ascent A-Site entry clear: Wine → Gen → Dice → Tree → Hell → elevated Heaven. No rear respawns; clear all 6 to reset to A-Main (+1500 bonus).',
+      descriptionTh: 'ซ้อมบุกเคลียร์มุม Ascent ไซต์ A แบบไล่เช็กทีละจุด: Wine → Gen → Dice → Tree → Hell → Heaven (บนชั้น 2) ไม่มีบอทเกิดข้างหลัง เคลียร์ครบ 6 มุมรับ +1,500 แล้ววนรอบใหม่',
       category: 'attack_defense',
       subMode: 'preaim',
       type: 'aim',
@@ -527,31 +528,20 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       defaultRank: 'iron',
     },
     scene: {
-      authorNickname: 'openVaim Mobile Port',
+      authorNickname: 'GoodAim Valm',
       doc: {
         schemaVersion: 2,
         meta: { name: 'Ascent A-Main Pre-Aim', mapTheme: 'ascent' },
-        environment: { skyColor: '#5c8bc2', fogColor: '#355072', arenaSize: [34, 38] },
-        playerSpawn: { position: [-6.5, 0, 14], yaw: -0.15 },
-        blocks: [
-          // A-Main entrance choke wall
-          { position: [-11, 2.0, 7.5], size: [6, 4.0, 1.5], color: '#c7885a', material: 'concrete' },
-          { position: [-0.5, 2.0, 7.5], size: [6.5, 4.0, 1.5], color: '#c7885a', material: 'concrete' },
-          // Dice box
-          { position: [-5.5, 1.1, 0.5], size: [2.4, 2.2, 2.4], color: '#2b6c61', material: 'metal' },
-          // Generator
-          { position: [2.0, 1.4, -2.5], size: [2.6, 2.8, 3.2], color: '#586270', material: 'metal' },
-          // Tree / Garden wall
-          { position: [9.5, 2.0, 1.5], size: [1.6, 4.0, 9.0], color: '#b87a4e', material: 'concrete' },
-          // Back site cover
-          { position: [-1.5, 1.1, -10.5], size: [4.2, 2.2, 1.8], color: '#a56e48', material: 'concrete' },
-        ],
+        environment: ASCENT_A_ENVIRONMENT,
+        playerSpawn: { position: [-8.1, 0, 15.8], yaw: 0 },
+        blocks: ASCENT_A_SITE_BLOCKS,
         spawners: [
-          { id: 'aa1', kind: 'fixed', position: [-2.8, 0, 1.0], actorTemplateId: 'site_holder' },
-          { id: 'aa2', kind: 'fixed', position: [4.8, 0, -2.5], actorTemplateId: 'site_holder' },
-          { id: 'aa3', kind: 'fixed', position: [6.8, 0, 2.2], actorTemplateId: 'site_peeker' },
-          { id: 'aa4', kind: 'fixed', position: [-6.5, 0, -6.5], actorTemplateId: 'site_holder' },
-          { id: 'aa5', kind: 'fixed', position: [1.2, 0, -12.5], actorTemplateId: 'site_peeker' },
+          { id: 'aa_wine', kind: 'fixed', position: [-15.2, 0, 3.0], actorTemplateId: 'site_holder', callout: 'WINE' },
+          { id: 'aa_gen', kind: 'fixed', position: [-6.5, 0, -0.5], actorTemplateId: 'site_holder', callout: 'GEN' },
+          { id: 'aa_dice', kind: 'fixed', position: [0.0, 0, -3.5], actorTemplateId: 'site_peeker', callout: 'DICE' },
+          { id: 'aa_tree', kind: 'fixed', position: [8.1, 0, 1.8], actorTemplateId: 'tree_peeker', callout: 'TREE' },
+          { id: 'aa_hell', kind: 'fixed', position: [-6.4, 0, -12.6], actorTemplateId: 'site_holder', callout: 'HELL' },
+          { id: 'aa_heaven', kind: 'fixed', position: [1.1, 2.76, -11.5], actorTemplateId: 'heaven_peeker', callout: 'HEAVEN' },
         ],
         actors: [
           {
@@ -559,7 +549,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
             hp: 100,
             armor: 50,
             body: { shape: 'humanoid', weapon: 'vandal' },
-            behaviors: [{ kind: 'shooter' }],
+            behaviors: [{ kind: 'shooter' }, { kind: 'respawn', mode: 'never' }],
           },
           {
             id: 'site_peeker',
@@ -567,33 +557,57 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
             armor: 50,
             body: { shape: 'humanoid', weapon: 'phantom' },
             behaviors: [
-              { kind: 'strafe', speed: 4.6, distance: 2.4, counterStrafe: true },
+              { kind: 'strafe', speed: 4.5, distance: 1.4, counterStrafe: true },
               { kind: 'shooter' },
+              { kind: 'respawn', mode: 'never' },
+            ],
+          },
+          {
+            id: 'tree_peeker',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.3, distance: 1.1, counterStrafe: true },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'never' },
+            ],
+          },
+          {
+            id: 'heaven_peeker',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              { kind: 'strafe', speed: 4.5, distance: 1.8, counterStrafe: true },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'never' },
             ],
           },
         ],
         rules: {
-          duration: 90,
+          duration: 120,
           scoring: 'clicking',
           weapon: 'vandal',
           playerMovable: true,
-          playerDeath: 'endRound',
+          playerDeath: 'respawn',
           healOnKill: true,
-          maxAlive: 5,
-          spawnInterval: 0.4,
+          clearCourse: true,
+          maxAlive: 6,
+          spawnInterval: 0.1,
         },
       },
     },
   },
 
-  // 11. ATTACK / DEFENSE — SITE HOLD (攻防训练)
+  // 11. ATTACK / DEFENSE — ASCENT A-SITE HOLD (攻防训练 — Real Choke-Point Defense)
   {
     item: {
       id: 'hold-site-entry',
-      name: 'Site Hold vs Push',
-      nameTh: 'กันไซท์รับมือทีมบุก (Site Hold)',
-      description: 'Hold site cover while attackers wide-swing and rush from main and mid corridors.',
-      descriptionTh: 'ยืนกันไซท์รับมือบอทที่พีคและบุกเข้ามาจาก 2 ช่องทาง ฝึกจังหวะคุมมุมและสเปรย์ทรานส์เฟอร์',
+      name: 'Ascent A-Site Hold',
+      nameTh: 'กันไซท์ A รับมือทีมบุก (Site Hold)',
+      description: 'Defend Ascent A-Site from Dice, Gen, Hell, or Heaven as attackers wide-swing and execute through A-Main and Tree Door.',
+      descriptionTh: 'ยืนกันไซท์ A ของ Ascent (เล่นได้ทั้งมุม Dice, Gen, Hell หรือขึ้นบันไดไป Heaven) รับมือทีมบุกที่วิ่งพีคและดันเข้ามาจากช่อง A-Main และประตู Tree',
       category: 'attack_defense',
       subMode: 'hold',
       type: 'hold',
@@ -602,39 +616,98 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       defaultRank: 'gold',
     },
     scene: {
-      authorNickname: 'openVaim Mobile Port',
+      authorNickname: 'GoodAim Valm',
       doc: {
         schemaVersion: 2,
-        meta: { name: 'Site Hold vs Push', mapTheme: 'ascent' },
-        environment: { skyColor: '#5680b5', fogColor: '#314968', arenaSize: [32, 34] },
-        playerSpawn: { position: [0, 0, 11], yaw: 0 },
-        blocks: [
-          { position: [-2.8, 1.1, 6.5], size: [2.2, 2.2, 2.2], color: '#2b6c61', material: 'metal' },
-          { position: [3.2, 1.1, 5.5], size: [2.0, 2.2, 2.0], color: '#8f6b47', material: 'wood' },
-          { position: [0, 2.0, -3.5], size: [6.0, 4.0, 1.4], color: '#c7885a', material: 'concrete' },
-        ],
+        meta: { name: 'Ascent A-Site Hold', mapTheme: 'ascent' },
+        environment: ASCENT_A_ENVIRONMENT,
+        playerSpawn: { position: [-0.8, 0, -6.2], yaw: Math.PI },
+        blocks: ASCENT_A_SITE_BLOCKS,
         spawners: [
-          { id: 'h1', kind: 'area', position: [-6.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'attacker_rush' },
-          { id: 'h2', kind: 'area', position: [6.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'attacker_rush' },
-          { id: 'h3', kind: 'fixed', position: [-4.5, 0, -5.5], actorTemplateId: 'attacker_peek' },
-          { id: 'h4', kind: 'fixed', position: [4.5, 0, -5.5], actorTemplateId: 'attacker_peek' },
+          { id: 'h_amain_wide', kind: 'fixed', position: [-8.1, 0, 13.8], actorTemplateId: 'amain_wide_entry', callout: 'A-MAIN' },
+          { id: 'h_amain_def', kind: 'fixed', position: [-6.6, 0, 11.4], actorTemplateId: 'amain_default_peek', callout: 'A-MAIN' },
+          { id: 'h_tree_push', kind: 'fixed', position: [13.2, 0, 7.5], actorTemplateId: 'tree_door_push', callout: 'TREE' },
+          { id: 'h_tree_peek', kind: 'fixed', position: [11.8, 0, 2.0], actorTemplateId: 'tree_door_jiggle', callout: 'TREE' },
         ],
         actors: [
           {
-            id: 'attacker_rush',
+            id: 'amain_wide_entry',
             hp: 100,
             armor: 50,
             body: { shape: 'humanoid', weapon: 'vandal' },
-            behaviors: [{ kind: 'patrol' }, { kind: 'shooter' }],
+            behaviors: [
+              {
+                kind: 'cross',
+                speed: 5.1,
+                waypoints: [
+                  [-8.1, 0, 6.2],
+                  [-7.6, 0, 2.2],
+                  [-8.1, 0, 6.2],
+                  [-8.1, 0, 11.5],
+                ],
+              },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
           },
           {
-            id: 'attacker_peek',
+            id: 'amain_default_peek',
             hp: 100,
             armor: 50,
             body: { shape: 'humanoid', weapon: 'phantom' },
             behaviors: [
-              { kind: 'strafe', speed: 4.8, distance: 3.0, counterStrafe: true },
+              {
+                kind: 'cross',
+                speed: 5.0,
+                waypoints: [
+                  [-6.6, 0, 5.4],
+                  [-1.8, 0, 4.4],
+                  [-6.6, 0, 5.4],
+                  [-6.6, 0, 10.6],
+                ],
+              },
               { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+          {
+            id: 'tree_door_push',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              {
+                kind: 'cross',
+                speed: 5.1,
+                waypoints: [
+                  [12.4, 0, 1.8],
+                  [6.8, 0, 1.8],
+                  [12.4, 0, 1.8],
+                  [13.0, 0, 6.5],
+                ],
+              },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+          {
+            id: 'tree_door_jiggle',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'phantom' },
+            behaviors: [
+              {
+                kind: 'cross',
+                speed: 4.9,
+                waypoints: [
+                  [7.8, 0, 1.8],
+                  [5.2, 0, -0.4],
+                  [7.8, 0, 1.8],
+                  [11.8, 0, 2.0],
+                ],
+              },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
             ],
           },
         ],
@@ -646,7 +719,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           playerDeath: 'endRound',
           healOnKill: true,
           maxAlive: 3,
-          spawnInterval: 0.6,
+          spawnInterval: 0.9,
         },
       },
     },
@@ -932,14 +1005,14 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
   // NEW MODES PACK (Aimlabs / KovaaK's / Aimflare / AimX / GyroDrill inspired)
   // =========================================================================
 
-  // 1. Tactical: Retake Spike (Ascent Site)
+  // 1. Tactical: Retake Spike (Ascent A-Site)
   {
     item: {
       id: 'retake-spike-ascent',
-      name: 'Retake Spike (Clear & Defuse)',
-      nameTh: 'Retake Spike (เคลียร์ไซต์กู้ระเบิด)',
-      description: 'Spike is ticking (45s)! Eliminate all 5 site defenders holding cover angles to automatically defuse before detonation.',
-      descriptionTh: 'Spike กำลังนับถอยหลัง 45 วิ! เคลียร์บอทกันไซต์ให้ครบ 5 ตัวตามมุมต่างๆ เพื่อกู้ระเบิดก่อนหมดเวลา',
+      name: 'Retake Spike (Ascent A-Site)',
+      nameTh: 'Retake Spike (เคลียร์ไซต์ A กู้ระเบิด)',
+      description: 'Spike is ticking Default on Ascent A-Site (45s)! Retake from CT/Heaven and clear all 5 post-plant angles (Gen, Dice, Tree, Wine, A-Main) to defuse.',
+      descriptionTh: 'Spike ถูกวางที่ Default ไซต์ A (นับถอยหลัง 45 วิ)! รีเทคจากฝั่ง CT/Heaven เคลียร์บอททั้ง 5 มุม (Gen, Dice, Tree, Wine, A-Main) เพื่อกู้ระเบิด',
       category: 'attack_defense',
       subMode: 'retake',
       type: 'aim',
@@ -951,21 +1024,16 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       authorNickname: 'GoodAim Valm',
       doc: {
         schemaVersion: 2,
-        meta: { name: 'Retake Spike (Ascent)', mapTheme: 'ascent' },
-        environment: { skyColor: '#24344c', fogColor: '#162131', arenaSize: [32, 34] },
-        playerSpawn: { position: [0, 0, 12.0], yaw: 0 },
-        blocks: [
-          { position: [-1.8, 1.35, -3.5], size: [2.2, 2.7, 2.2], color: '#5c4b3b', material: 'wood' },
-          { position: [5.5, 1.7, -5.0], size: [2.4, 3.4, 1.4], color: '#3b4a5e', material: 'concrete' },
-          { position: [-7.0, 1.6, -7.5], size: [2.6, 3.2, 1.4], color: '#3b4a5e', material: 'concrete' },
-          { position: [2.5, 1.1, 2.5], size: [1.6, 2.2, 1.6], color: '#475569', material: 'concrete' },
-        ],
+        meta: { name: 'Retake Spike (Ascent A)', mapTheme: 'ascent' },
+        environment: ASCENT_A_ENVIRONMENT,
+        playerSpawn: { position: [7.4, 0, -8.2], yaw: 2.23 },
+        blocks: ASCENT_A_SITE_BLOCKS,
         spawners: [
-          { id: 'rt1', kind: 'fixed', position: [-5.2, 0, -4.0], actorTemplateId: 'retake_def_hold' },
-          { id: 'rt2', kind: 'fixed', position: [3.2, 0, -3.2], actorTemplateId: 'retake_def_strafe' },
-          { id: 'rt3', kind: 'fixed', position: [-1.2, 0, -9.5], actorTemplateId: 'retake_def_hold' },
-          { id: 'rt4', kind: 'fixed', position: [6.5, 0, -8.8], actorTemplateId: 'retake_def_strafe' },
-          { id: 'rt5', kind: 'fixed', position: [-6.8, 0, -11.0], actorTemplateId: 'retake_def_strafe' },
+          { id: 'rt_gen', kind: 'fixed', position: [-6.5, 0, -0.5], actorTemplateId: 'retake_def_hold', callout: 'GEN' },
+          { id: 'rt_dice', kind: 'fixed', position: [0.2, 0, -3.5], actorTemplateId: 'retake_def_strafe', callout: 'DICE' },
+          { id: 'rt_tree', kind: 'fixed', position: [7.8, 0, 1.8], actorTemplateId: 'retake_def_strafe', callout: 'TREE' },
+          { id: 'rt_wine', kind: 'fixed', position: [-14.8, 0, 3.0], actorTemplateId: 'retake_def_hold', callout: 'WINE' },
+          { id: 'rt_amain', kind: 'fixed', position: [-8.1, 0, 9.2], actorTemplateId: 'retake_def_strafe', callout: 'A-MAIN' },
         ],
         actors: [
           {
@@ -973,7 +1041,7 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
             hp: 100,
             armor: 50,
             body: { shape: 'humanoid', weapon: 'vandal' },
-            behaviors: [{ kind: 'respawn', mode: 'never' }],
+            behaviors: [{ kind: 'shooter' }, { kind: 'respawn', mode: 'never' }],
           },
           {
             id: 'retake_def_strafe',
@@ -981,7 +1049,8 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
             armor: 50,
             body: { shape: 'humanoid', weapon: 'phantom' },
             behaviors: [
-              { kind: 'strafe', speed: 4.9, distance: 2.8, counterStrafe: true },
+              { kind: 'strafe', speed: 4.8, distance: 1.5, counterStrafe: true },
+              { kind: 'shooter' },
               { kind: 'respawn', mode: 'never' },
             ],
           },
@@ -996,20 +1065,20 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           maxAlive: 5,
           spikeMode: 'retake',
           spikeTimerSec: 45,
-          spikePosition: [0.4, 0, -4.2],
+          spikePosition: [-1.2, 0, -1.5],
         },
       },
     },
   },
 
-  // 2. Tactical: Defend Spike (Post-Plant Hold)
+  // 2. Tactical: Defend Spike (Ascent A-Site Post-Plant 45s)
   {
     item: {
       id: 'defend-spike-site',
-      name: 'Defend Spike (Post-Plant 45s)',
-      nameTh: 'Defend Spike (กันบอมบ์ 45 วิ)',
-      description: 'Hold the planted Spike for 45s against waves of retakers peeking and pushing from multiple lanes.',
-      descriptionTh: 'วาง Spike แล้ว! ยืนกันไซต์ให้ครบ 45 วินาทีจากเวฟศัตรูที่บุกและพีคเข้ามาหลายทาง',
+      name: 'Defend Spike (Ascent Post-Plant 45s)',
+      nameTh: 'Defend Spike (กันบอมบ์ไซต์ A 45 วิ)',
+      description: 'Spike is planted Default on Ascent A-Site! Hold for 45s against CT retakers swinging from Heaven, Hell/CT, and Tree Door.',
+      descriptionTh: 'วาง Spike ที่ Default ไซต์ A แล้ว! ยืนคุมมุมกันบอมบ์ให้ครบ 45 วิ จากฝ่าย CT ที่รีเทคเข้ามาจาก Heaven, Hell และประตู Tree',
       category: 'attack_defense',
       subMode: 'defend',
       type: 'hold',
@@ -1021,37 +1090,64 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
       authorNickname: 'GoodAim Valm',
       doc: {
         schemaVersion: 2,
-        meta: { name: 'Defend Spike', mapTheme: 'ascent' },
-        environment: { skyColor: '#212d42', fogColor: '#131b29', arenaSize: [30, 32] },
-        playerSpawn: { position: [0, 0, 8.0], yaw: 0 },
-        blocks: [
-          { position: [-4.2, 1.3, 2.0], size: [1.8, 2.6, 1.8], color: '#5c4b3b', material: 'wood' },
-          { position: [4.2, 1.3, 2.0], size: [1.8, 2.6, 1.8], color: '#5c4b3b', material: 'wood' },
-          { position: [0, 1.4, -3.0], size: [2.0, 2.8, 1.6], color: '#3b4a5e', material: 'concrete' },
-        ],
+        meta: { name: 'Defend Spike (Ascent A)', mapTheme: 'ascent' },
+        environment: ASCENT_A_ENVIRONMENT,
+        playerSpawn: { position: [-8.1, 0, 10.0], yaw: -0.35 },
+        blocks: ASCENT_A_SITE_BLOCKS,
         spawners: [
-          { id: 'df1', kind: 'area', position: [-7.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'defend_rusher' },
-          { id: 'df2', kind: 'area', position: [0, 0, -10.5], size: [4, 0, 2], actorTemplateId: 'defend_strafe' },
-          { id: 'df3', kind: 'area', position: [7.5, 0, -9.5], size: [3, 0, 2], actorTemplateId: 'defend_rusher' },
+          { id: 'df_heaven', kind: 'fixed', position: [1.1, 2.76, -11.5], actorTemplateId: 'defend_heaven_peek', callout: 'HEAVEN' },
+          { id: 'df_hell', kind: 'fixed', position: [0.5, 0, -12.4], actorTemplateId: 'defend_ct_push', callout: 'CT/HELL' },
+          { id: 'df_tree', kind: 'fixed', position: [12.2, 0, 1.8], actorTemplateId: 'defend_tree_push', callout: 'TREE' },
         ],
         actors: [
           {
-            id: 'defend_rusher',
+            id: 'defend_heaven_peek',
             hp: 100,
-            armor: 25,
+            armor: 50,
             body: { shape: 'humanoid', weapon: 'vandal' },
             behaviors: [
-              { kind: 'patrol', speed: 4.8 },
+              { kind: 'strafe', speed: 4.6, distance: 2.0, counterStrafe: true },
+              { kind: 'shooter' },
               { kind: 'respawn', mode: 'reSpawner' },
             ],
           },
           {
-            id: 'defend_strafe',
+            id: 'defend_ct_push',
             hp: 100,
             armor: 50,
             body: { shape: 'humanoid', weapon: 'phantom' },
             behaviors: [
-              { kind: 'strafe', speed: 5.0, distance: 3.4, counterStrafe: true },
+              {
+                kind: 'cross',
+                speed: 4.9,
+                waypoints: [
+                  [0.5, 0, -7.2],
+                  [-2.0, 0, -4.5],
+                  [0.5, 0, -7.2],
+                  [0.5, 0, -12.4],
+                ],
+              },
+              { kind: 'shooter' },
+              { kind: 'respawn', mode: 'reSpawner' },
+            ],
+          },
+          {
+            id: 'defend_tree_push',
+            hp: 100,
+            armor: 50,
+            body: { shape: 'humanoid', weapon: 'vandal' },
+            behaviors: [
+              {
+                kind: 'cross',
+                speed: 5.0,
+                waypoints: [
+                  [7.6, 0, 1.8],
+                  [5.2, 0, -0.5],
+                  [7.6, 0, 1.8],
+                  [12.2, 0, 1.8],
+                ],
+              },
+              { kind: 'shooter' },
               { kind: 'respawn', mode: 'reSpawner' },
             ],
           },
@@ -1064,10 +1160,10 @@ export const BUILTIN_SCENARIOS: ScenarioEntry[] = [
           playerDeath: 'endRound',
           healOnKill: true,
           maxAlive: 3,
-          spawnInterval: 0.75,
+          spawnInterval: 0.85,
           spikeMode: 'defend',
           spikeTimerSec: 45,
-          spikePosition: [0, 0, 1.5],
+          spikePosition: [-1.2, 0, -1.5],
         },
       },
     },

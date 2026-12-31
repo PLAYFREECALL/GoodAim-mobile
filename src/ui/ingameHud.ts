@@ -56,6 +56,7 @@ export class InGameHudView {
   private lastRhythmText = '';
   private lastVanishText = '';
   private lastGyroText = '';
+  private lastCourseText = '';
 
   private pointers = new Map<number, PointerRole>();
   private pendingUtilTap: { pointerId: number; el: HTMLElement; action: () => void } | null = null;
@@ -96,6 +97,7 @@ export class InGameHudView {
     this.lastRhythmText = '';
     this.lastVanishText = '';
     this.lastGyroText = '';
+    this.lastCourseText = '';
     this.lastShotCount = -1;
     this.clearPointers();
     this.root.classList.remove('hidden');
@@ -191,6 +193,7 @@ export class InGameHudView {
             ? `<div class="hud-stat-pill hud-dz-pill accurate" id="hud-deadzone-pill"><span class="dz-dot"></span><span id="hud-deadzone-lbl">ACCURATE</span></div>`
             : `<div class="hud-stat-pill hud-lock-pill">${ICONS.aimLock}<span>AIM LOCK</span></div>`
         }
+        <div class="hud-stat-pill hidden" id="hud-course-pill" style="color:#facc15;border-color:rgba(250,204,21,0.5);"><span id="hud-course-val">CLEAR 0/6</span></div>
         <div class="hud-stat-pill hidden" id="hud-spike-pill" style="color:var(--val-red);border-color:rgba(255,70,85,0.5);">${ICONS.spikeIcon}<span id="hud-spike-val">SPIKE 45.0s</span></div>
         <div class="hud-stat-pill hidden" id="hud-rhythm-pill" style="color:#c084fc;border-color:rgba(192,132,252,0.5);"><span class="rhythm-dot" id="hud-rhythm-dot"></span><span id="hud-rhythm-val">120 BPM</span></div>
         <div class="hud-stat-pill hidden" id="hud-vanish-pill" style="color:var(--val-gold);">ESCAPED <span id="hud-vanish-val">0</span></div>
@@ -364,6 +367,25 @@ export class InGameHudView {
       const showDouble = round.requiredHitsToKill > 1;
       modePill.classList.toggle('hidden', !showDouble);
       if (showDouble) modePill.textContent = `${round.requiredHitsToKill}-SHOT`;
+    }
+
+    const coursePill = this.root.querySelector<HTMLElement>('#hud-course-pill');
+    if (coursePill) {
+      const hasCourse = round.isClearCourse && round.clearCourseTotalTargets > 0;
+      coursePill.classList.toggle('hidden', !hasCourse);
+      if (hasCourse) {
+        const aliveCount = round.bots.filter((b) => b.alive).length;
+        const cleared = Math.max(0, round.clearCourseTotalTargets - aliveCount);
+        const nextCallout = round.getNextCourseCallout();
+        const cTxt = nextCallout
+          ? `CLEAR ${cleared}/${round.clearCourseTotalTargets} • ${nextCallout}`
+          : `CLEAR ${cleared}/${round.clearCourseTotalTargets}`;
+        if (cTxt !== this.lastCourseText) {
+          this.lastCourseText = cTxt;
+          const cv = this.root.querySelector('#hud-course-val');
+          if (cv) cv.textContent = cTxt;
+        }
+      }
     }
 
     const spikePill = this.root.querySelector<HTMLElement>('#hud-spike-pill');
@@ -562,13 +584,23 @@ export class InGameHudView {
     const px = round.motion.position.x;
     const pz = round.motion.position.z;
 
-    ctx.fillStyle = 'rgba(236, 232, 225, 0.25)';
     for (const box of round.walls) {
+      if (box.minY >= 3.0) continue; // Skip archway lintels & roof beams so doorways stay clearly open
       const bx = (box.minX - px) * scale;
       const bz = (box.minZ - pz) * scale;
       const bw = (box.maxX - box.minX) * scale;
       const bd = (box.maxZ - box.minZ) * scale;
-      ctx.fillRect(bx, bz, bw, bd);
+      if (box.minY >= 2.0) {
+        // Elevated platform (e.g. Ascent A-Heaven) rendered as subtle warm tint + border
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.12)';
+        ctx.fillRect(bx, bz, bw, bd);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, bz, bw, bd);
+      } else {
+        ctx.fillStyle = 'rgba(236, 232, 225, 0.28)';
+        ctx.fillRect(bx, bz, bw, bd);
+      }
     }
 
     ctx.fillStyle = '#ff4655';

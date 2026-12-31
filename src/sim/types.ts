@@ -67,6 +67,7 @@ export interface ScenarioSpawner {
   actorTemplateId: string;
   faceTarget?: boolean;
   maxAlive?: number;
+  callout?: string;
 }
 
 export interface ScenarioActorBehavior {
@@ -137,6 +138,8 @@ export interface ScenarioRules {
   /** Deterministic seed for Daily Challenge */
   fixedSeed?: number;
   dailyDateKey?: string;
+  /** Structured Pre-Aim Site Clear Course: clear all fixed defender angles without random rear respawns, then reset to entry for next run */
+  clearCourse?: boolean;
 }
 
 export interface ScenarioDoc {

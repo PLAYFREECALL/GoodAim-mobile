@@ -68,6 +68,7 @@ export interface RoundCallbacks {
   onRhythmHit?: (onBeat: boolean) => void;
   onSpikeBeep?: (urgent: boolean) => void;
   onSpikeStateChange?: (state: 'active' | 'defusing' | 'defused' | 'defended' | 'detonated') => void;
+  onCourseCleared?: (runsCompleted: number) => void;
   onFootstep?: () => void;
   onLand?: () => void;
   onDeadzoneKill?: () => void;
@@ -110,6 +111,9 @@ export class DrillRoundEngine {
   readonly spikePosition: Vec3 | null;
   readonly headScale: number;
   readonly dailyDateKey?: string;
+  readonly isClearCourse: boolean;
+  readonly clearCourseTotalTargets: number;
+  clearCourseRuns = 0;
 
   playerHp = 100;
   playerArmor = 50;
@@ -240,6 +244,8 @@ export class DrillRoundEngine {
         : null;
     this.headScale = override.headScale ?? doc.rules.headScale ?? 1;
     this.dailyDateKey = override.dailyDateKey ?? doc.rules.dailyDateKey;
+    this.isClearCourse = Boolean(doc.rules.clearCourse);
+    this.clearCourseTotalTargets = this.isClearCourse ? doc.spawners.length : 0;
 
     if (this.spikeMode) {
       this.spikeTimer = doc.rules.spikeTimerSec ?? 45;
@@ -281,6 +287,12 @@ export class DrillRoundEngine {
 
   getSpikeDefendersLeft(): number {
     return this.spikeMode === 'retake' ? this.spikeRemainingDefenders : 0;
+  }
+
+  getNextCourseCallout(): string {
+    if (!this.isClearCourse) return '';
+    const alive = this.bots.find((b) => b.alive && b.callout);
+    return alive?.callout ?? '';
   }
 
   setTrainingOptions(opts: { infiniteAmmo?: boolean; recoilEnabled?: boolean; playerInvincible?: boolean }): void {
@@ -760,6 +772,11 @@ export class DrillRoundEngine {
         this.spikeState = 'defusing';
         this.callbacks.onSpikeStateChange?.('defusing');
       }
+    } else if (this.isClearCourse) {
+      // Structured Pre-Aim Clearing Course: never respawn behind the player mid-clear!
+      if (this.bots.length === 0) {
+        this.resetClearCourseWave();
+      }
     } else {
       const maxAlive = doc.rules.maxAlive ?? Math.max(1, doc.spawners.length);
       const aliveCount = this.bots.filter((b) => b.alive).length;
@@ -955,10 +972,40 @@ export class DrillRoundEngine {
       }
       return;
     }
+    if (this.isClearCourse) {
+      if (this.bots.length === 0) {
+        this.resetClearCourseWave();
+      }
+      return;
+    }
     const goalReached = this.targetKillGoal > 0 && this.kills >= this.targetKillGoal;
     if (!goalReached) {
       this.spawnOneFromSpawners();
     }
+  }
+
+  private resetClearCourseWave(): void {
+    const doc = this.entry.scene.doc;
+    this.clearCourseRuns++;
+    this.score += 1500;
+    this.playerHp = 100;
+    this.playerArmor = 50;
+    // Reset smoothly back to A-Main start position for the next Pre-Aim clear run
+    const [sx, sy, sz] = doc.playerSpawn.position;
+    this.motion.position.x = sx;
+    this.motion.position.y = sy;
+    this.motion.position.z = sz;
+    this.motion.velocity.x = 0;
+    this.motion.velocity.y = 0;
+    this.motion.velocity.z = 0;
+    this.motion.grounded = true;
+    this.yaw = doc.playerSpawn.yaw;
+    this.pitch = doc.playerSpawn.pitch ?? 0;
+    this.weapon.ammo = WEAPON_SPECS[this.weapon.weaponId].magazine;
+    this.weapon.reloading = false;
+    this.weapon.reloadTimer = 0;
+    this.callbacks.onCourseCleared?.(this.clearCourseRuns);
+    this.spawnInitialBots();
   }
 
   private spawnOneFromSpawners(preferredIndex?: number): void {
@@ -1050,6 +1097,7 @@ export class DrillRoundEngine {
         strafeRange,
         verticalRange,
         orbRole,
+        callout: spawner.callout,
         waypoints,
       },
     );

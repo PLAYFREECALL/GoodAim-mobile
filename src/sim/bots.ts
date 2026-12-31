@@ -30,6 +30,7 @@ export interface ActiveBot extends HitTarget {
   airAmpY: number;
   airBaseY: number;
   orbRole?: 'default' | 'center' | 'outer' | 'air' | 'gyro' | 'rhythm';
+  callout?: string;
   // Behavior timers
   strafePattern: BotStrafePattern;
   patternTimer: number;
@@ -109,6 +110,7 @@ export function createBot(
     strafeRange?: number;
     verticalRange?: number;
     orbRole?: ActiveBot['orbRole'];
+    callout?: string;
     waypoints?: [number, number, number][];
   },
 ): ActiveBot {
@@ -146,8 +148,9 @@ export function createBot(
     airAmpY: options?.verticalRange ?? (archetype === 'air' ? 1.45 : archetype === 'circle' ? 0.85 : 0),
     airBaseY: spawn.y,
     orbRole: options?.orbRole ?? 'default',
+    callout: options?.callout,
     strafePattern: initialPattern,
-    patternTimer: rng.range(1.1, 2.4),
+    patternTimer: initialPattern === 'hold' ? rng.range(0.24, 0.45) : rng.range(1.1, 2.4),
     strafeDir: rng.next() < 0.5 ? -1 : 1,
     strafeTimer: initialPattern === 'jiggle' ? rng.range(0.15, 0.24) : rng.range(0.32, 0.72),
     strafePause: 0,
@@ -221,10 +224,18 @@ export function applyHitsToKillBot(
 }
 
 function isBotBlocked(x: number, z: number, y: number, radius: number, walls: AABB[]): boolean {
+  const botTop = y + 1.8;
   for (let i = 0; i < walls.length; i++) {
     const w = walls[i];
     if (w.collidable === false) continue;
-    if (x + radius > w.minX && x - radius < w.maxX && z + radius > w.minZ && z - radius < w.maxZ && y < w.maxY) {
+    if (
+      x + radius > w.minX &&
+      x - radius < w.maxX &&
+      z + radius > w.minZ &&
+      z - radius < w.maxZ &&
+      y < w.maxY - 0.01 &&
+      botTop > w.minY + 0.01
+    ) {
       return true;
     }
   }

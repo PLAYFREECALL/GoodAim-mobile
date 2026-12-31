@@ -523,6 +523,16 @@ class GoodAimApp {
           this.toast(isTh ? 'Spike ระเบิดแล้ว!' : 'SPIKE DETONATED!');
         }
       },
+      onCourseCleared: (runsCompleted) => {
+        const isTh = this.store.get().basic.language === 'th';
+        this.sound.playKill(5, true);
+        this.haptics.kill(true);
+        this.toast(
+          isTh
+            ? `เคลียร์ไซต์ A ครบทุกมุม! +1,500 (รอบที่ ${runsCompleted})`
+            : `SITE A CLEARED! +1,500 (Run #${runsCompleted})`,
+        );
+      },
       onRoundComplete: (result) => {
         if (document.pointerLockElement) document.exitPointerLock();
         this.input.setTouchLookScale(1.0);

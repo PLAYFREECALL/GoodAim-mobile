@@ -238,4 +238,89 @@ describe('GoodAim Valm — All 14 New Aim Training Modes & Features', () => {
     expect(undershootHint.weakness).toBe('undershoot');
     expect(undershootHint.recommendedScenarioId).toBe('orb-spidershot');
   });
+
+  it('Ascent A-Main Pre-Aim runs as a 6-angle clearCourse with elevated Heaven, Hell clearance, no rear respawns, and wave reset', () => {
+    const entry = getScenarioById('preaim-ascent-a')!;
+    let clearedRuns = 0;
+    const round = new DrillRoundEngine(
+      entry,
+      { rank: 'off', recoilEnabled: false, infiniteAmmo: true },
+      { onCourseCleared: (runs) => (clearedRuns = runs) },
+      2026,
+    );
+
+    expect(round.isClearCourse).toBe(true);
+    expect(round.clearCourseTotalTargets).toBe(6);
+    expect(round.bots.length).toBe(6);
+    expect(round.bots.map((b) => b.callout)).toEqual(['WINE', 'GEN', 'DICE', 'TREE', 'HELL', 'HEAVEN']);
+
+    const heavenBot = round.bots.find((b) => b.callout === 'HEAVEN')!;
+    const hellBot = round.bots.find((b) => b.callout === 'HELL')!;
+    expect(heavenBot.position.y).toBeGreaterThanOrEqual(2.7);
+    expect(hellBot.position.y).toBe(0);
+
+    // Let weapon equip & bots strafe for 1.5s — Heaven bot must be able to strafe freely on elevated slab
+    const heavenStartX = heavenBot.position.x;
+    for (let i = 0; i < 30; i++) round.advanceFrame(0.05, IDLE_INPUT);
+    expect(Math.abs(heavenBot.position.x - heavenStartX)).toBeGreaterThan(0.15);
+
+    // Eliminate first 5 bots: none should respawn mid-course!
+    for (let k = 0; k < 5; k++) {
+      const bot = round.bots[0];
+      round.motion.position.x = bot.position.x;
+      round.motion.position.y = bot.position.y;
+      round.motion.position.z = bot.position.z + 1.4;
+      const eye = round.getEyePosition();
+      const dx = bot.position.x - eye.x;
+      const dy = bot.position.y + 1.66 - eye.y;
+      const dz = bot.position.z - eye.z;
+      round.yaw = Math.atan2(-dx, -dz);
+      round.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      round.stepTick({ ...IDLE_INPUT, fire: true });
+      for (let t = 0; t < 20; t++) round.stepTick(IDLE_INPUT);
+      expect(round.bots.length).toBe(5 - k);
+    }
+
+    expect(round.getNextCourseCallout()).toBe('HEAVEN');
+    const scoreBeforeClear = round.score;
+
+    // Eliminate final (6th) Heaven bot -> course cleared (+1500 bonus, player resets to A-Main, fresh 6 bots!)
+    const lastBot = round.bots[0];
+    round.motion.position.x = lastBot.position.x;
+    round.motion.position.y = lastBot.position.y;
+    round.motion.position.z = lastBot.position.z + 1.4;
+    const eye = round.getEyePosition();
+    const dx = lastBot.position.x - eye.x;
+    const dy = lastBot.position.y + 1.66 - eye.y;
+    const dz = lastBot.position.z - eye.z;
+    round.yaw = Math.atan2(-dx, -dz);
+    round.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    round.stepTick({ ...IDLE_INPUT, fire: true });
+
+    expect(clearedRuns).toBe(1);
+    expect(round.clearCourseRuns).toBe(1);
+    expect(round.score).toBeGreaterThanOrEqual(scoreBeforeClear + 1500);
+    expect(round.bots.length).toBe(6);
+    expect(round.motion.position.x).toBeCloseTo(entry.scene.doc.playerSpawn.position[0], 2);
+    expect(round.motion.position.z).toBeCloseTo(entry.scene.doc.playerSpawn.position[2], 2);
+  });
+
+  it('Ascent A-Site Hold spawns attackers in A-Main & Tree and moves them cleanly through chokepoints', () => {
+    const entry = getScenarioById('hold-site-entry')!;
+    const round = new DrillRoundEngine(entry, { rank: 'off' }, {}, 3030);
+    expect(round.bots.length).toBe(3);
+
+    const startPositions = round.bots.map((b) => ({ x: b.position.x, z: b.position.z }));
+    for (let i = 0; i < 60; i++) {
+      round.advanceFrame(0.05, IDLE_INPUT);
+    }
+    // Every bot must have moved substantially along its A-Main / Tree push waypoints (zero wall snagging)
+    for (let i = 0; i < round.bots.length; i++) {
+      const moved = Math.hypot(
+        round.bots[i].position.x - startPositions[i].x,
+        round.bots[i].position.z - startPositions[i].z,
+      );
+      expect(moved).toBeGreaterThan(2.0);
+    }
+  });
 });

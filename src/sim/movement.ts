@@ -252,22 +252,32 @@ export function stepPlayerMovement(
   }
 
   // Block colliders (depentrate capsule cylinder vs AABB)
+  let supportedByBox = false;
   for (const box of colliders) {
     if (box.collidable === false) continue;
+    const withinFootprint =
+      state.position.x + r > box.minX &&
+      state.position.x - r < box.maxX &&
+      state.position.z + r > box.minZ &&
+      state.position.z - r < box.maxZ;
+    if (
+      withinFootprint &&
+      state.velocity.y <= 0 &&
+      Math.abs(state.position.y - box.maxY) <= 0.035
+    ) {
+      supportedByBox = true;
+    }
+
     const playerTop = state.position.y + MOVEMENT_RULES.capsule.height;
     if (playerTop <= box.minY || state.position.y >= box.maxY) continue;
 
     // Step-up or stand on top of box
-    if (
-      state.position.x + r > box.minX &&
-      state.position.x - r < box.maxX &&
-      state.position.z + r > box.minZ &&
-      state.position.z - r < box.maxZ
-    ) {
+    if (withinFootprint) {
       if (state.velocity.y <= 0 && box.maxY - state.position.y <= MOVEMENT_RULES.capsule.stepHeight) {
         state.position.y = box.maxY;
         state.velocity.y = 0;
         state.grounded = true;
+        supportedByBox = true;
         continue;
       }
       // Push out along shallowest XZ overlap
@@ -290,6 +300,11 @@ export function stepPlayerMovement(
         state.velocity.z = Math.max(0, state.velocity.z);
       }
     }
+  }
+
+  // Walking off an elevated surface (Heaven, Dice jump-box, stairs) triggers gravity drop
+  if (state.position.y > 0.02 && !supportedByBox) {
+    state.grounded = false;
   }
 
   // Final horizontal speed & accuracy stance

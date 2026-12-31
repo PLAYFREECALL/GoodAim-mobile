@@ -136,7 +136,7 @@ function createFloorTileTexture(theme: 'kingdom' | 'ascent' | 'boxyard' | 'track
 
   const base =
     theme === 'ascent'
-      ? '#6e685f'
+      ? '#9b8f7d'
       : theme === 'boxyard'
         ? '#39424e'
         : theme === 'tracking'
@@ -145,37 +145,68 @@ function createFloorTileTexture(theme: 'kingdom' | 'ascent' | 'boxyard' | 'track
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle architectural brushed concrete grain
-  for (let i = 0; i < 650; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const alpha = Math.random() * 0.045;
-    ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha * 1.4})`;
-    ctx.fillRect(x, y, 2 + Math.random() * 4, 2);
-  }
+  if (theme === 'ascent') {
+    // Warm Venetian limestone paver blocks (staggered stone tiles)
+    const rows = 4;
+    const cols = 4;
+    const rowH = size / rows;
+    const colW = size / cols;
+    for (let r = 0; r < rows; r++) {
+      const offset = r % 2 === 1 ? colW * 0.5 : 0;
+      for (let col = -1; col <= cols; col++) {
+        const shade = ((r * 7 + col * 13) & 3) * 4 - 6;
+        ctx.fillStyle = `rgb(${156 + shade}, ${144 + shade}, ${126 + shade})`;
+        ctx.fillRect(col * colW + offset + 2, r * rowH + 2, colW - 4, rowH - 4);
+      }
+    }
+    for (let i = 0; i < 550; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      const alpha = Math.random() * 0.05;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255,248,232,${alpha})` : `rgba(60,48,34,${alpha * 1.3})`;
+      ctx.fillRect(x, y, 2 + Math.random() * 4, 2);
+    }
+    ctx.strokeStyle = 'rgba(72, 58, 44, 0.32)';
+    ctx.lineWidth = 2;
+    for (let r = 0; r <= rows; r++) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * rowH);
+      ctx.lineTo(size, r * rowH);
+      ctx.stroke();
+    }
+  } else {
+    // Subtle architectural brushed concrete grain
+    for (let i = 0; i < 650; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      const alpha = Math.random() * 0.045;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha * 1.4})`;
+      ctx.fillRect(x, y, 2 + Math.random() * 4, 2);
+    }
 
-  // Tile seams
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.24)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, size - 2, size - 2);
-  ctx.beginPath();
-  ctx.moveTo(size / 2, 0);
-  ctx.lineTo(size / 2, size);
-  ctx.moveTo(0, size / 2);
-  ctx.lineTo(size, size / 2);
-  ctx.stroke();
+    // Tile seams
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, size - 2, size - 2);
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.stroke();
 
-  // Inner subtle highlight bevel
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(3, 3, size / 2 - 6, size / 2 - 6);
-  ctx.strokeRect(size / 2 + 3, size / 2 + 3, size / 2 - 6, size / 2 - 6);
+    // Inner subtle highlight bevel
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(3, 3, size / 2 - 6, size / 2 - 6);
+    ctx.strokeRect(size / 2 + 3, size / 2 + 3, size / 2 - 6, size / 2 - 6);
 
-  // Corner bolts / tactical ticks for Kingdom
-  if (theme === 'kingdom') {
-    ctx.fillStyle = 'rgba(255, 70, 85, 0.16)';
-    ctx.fillRect(size / 2 - 6, size / 2 - 1, 12, 2);
-    ctx.fillRect(size / 2 - 1, size / 2 - 6, 2, 12);
+    // Corner bolts / tactical ticks for Kingdom
+    if (theme === 'kingdom') {
+      ctx.fillStyle = 'rgba(255, 70, 85, 0.16)';
+      ctx.fillRect(size / 2 - 6, size / 2 - 1, 12, 2);
+      ctx.fillRect(size / 2 - 1, size / 2 - 6, 2, 12);
+    }
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -903,18 +934,20 @@ export class Engine3D {
     floor.rotation.x = -Math.PI / 2;
     this.arenaGroup.add(floor);
 
-    // Subtle distance lane stripes (range aesthetic instead of harsh GridHelper)
-    const laneMat = new THREE.MeshBasicMaterial({
-      color: theme === 'ascent' ? '#d9cab2' : '#94a3b8',
-      transparent: true,
-      opacity: 0.16,
-    });
-    for (const zMark of [-8, -3, 2, 7]) {
-      if (Math.abs(zMark) < d * 0.45) {
-        const stripe = new THREE.Mesh(new THREE.PlaneGeometry(w - 2, 0.08), laneMat);
-        stripe.rotation.x = -Math.PI / 2;
-        stripe.position.set(0, 0.012, zMark);
-        this.arenaGroup.add(stripe);
+    // Subtle distance lane stripes (range aesthetic for non-Ascent ranges)
+    if (theme !== 'ascent') {
+      const laneMat = new THREE.MeshBasicMaterial({
+        color: '#94a3b8',
+        transparent: true,
+        opacity: 0.16,
+      });
+      for (const zMark of [-8, -3, 2, 7]) {
+        if (Math.abs(zMark) < d * 0.45) {
+          const stripe = new THREE.Mesh(new THREE.PlaneGeometry(w - 2, 0.08), laneMat);
+          stripe.rotation.x = -Math.PI / 2;
+          stripe.position.set(0, 0.012, zMark);
+          this.arenaGroup.add(stripe);
+        }
       }
     }
 
@@ -957,18 +990,18 @@ export class Engine3D {
 
     // Perimeter walls with textured concrete/architectural paneling
     const wallH = 5.4;
-    const wallHex = theme === 'ascent' ? '#b8835c' : theme === 'boxyard' ? '#3d4a5c' : '#3a4759';
-    const accentHex = theme === 'ascent' ? '#e8d5b7' : '#ff4655';
+    const wallHex = theme === 'ascent' ? '#d1ad86' : theme === 'boxyard' ? '#3d4a5c' : '#3a4759';
+    const accentHex = theme === 'ascent' ? '#f3e5cc' : '#ff4655';
     const wallTex = createWallPanelTexture(wallHex, accentHex);
     wallTex.anisotropy = aniso;
     wallTex.repeat.set(Math.max(3, Math.round(w / 5)), 1);
     const wallMat = new THREE.MeshStandardMaterial({
       map: wallTex,
-      roughness: 0.82,
-      metalness: theme === 'kingdom' ? 0.16 : 0.08,
+      roughness: 0.84,
+      metalness: theme === 'kingdom' ? 0.16 : 0.06,
     });
     const trimMat = new THREE.MeshBasicMaterial({
-      color: theme === 'ascent' ? '#e2cfa8' : '#e04856',
+      color: theme === 'ascent' ? '#f0dfc2' : '#e04856',
       transparent: true,
       opacity: 0.78,
     });
@@ -985,10 +1018,123 @@ export class Engine3D {
       this.arenaGroup.add(m);
     }
 
-    // VALORANT head-height reference line (1.66m) around the back wall
-    const headLine = new THREE.Mesh(new THREE.BoxGeometry(w - 0.8, 0.04, 0.06), trimMat);
-    headLine.position.set(0, 1.66, -d * 0.5 + 0.34);
-    this.arenaGroup.add(headLine);
+    // VALORANT head-height reference line (1.66m) around the back wall (non-Ascent ranges)
+    if (theme !== 'ascent') {
+      const headLine = new THREE.Mesh(new THREE.BoxGeometry(w - 0.8, 0.04, 0.06), trimMat);
+      headLine.position.set(0, 1.66, -d * 0.5 + 0.34);
+      this.arenaGroup.add(headLine);
+    }
+
+    // Venetian Ascent architectural polish: terracotta roof ledges, A-Site paint markings & Garden tree
+    if (theme === 'ascent') {
+      const roofMat = new THREE.MeshStandardMaterial({ color: '#b35c3e', roughness: 0.86, metalness: 0.04 });
+      const corniceMat = new THREE.MeshStandardMaterial({ color: '#efe0c4', roughness: 0.8, metalness: 0.04 });
+      const roofCaps: [number, number, number, number, number, number][] = [
+        [0, wallH + 0.16, -d * 0.5, w + 0.4, 0.34, 1.05],
+        [0, wallH + 0.16, d * 0.5, w + 0.4, 0.34, 1.05],
+        [-w * 0.5, wallH + 0.16, 0, 1.05, 0.34, d + 0.4],
+        [w * 0.5, wallH + 0.16, 0, 1.05, 0.34, d + 0.4],
+      ];
+      for (const [x, y, z, sx, sy, sz] of roofCaps) {
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), roofMat);
+        cap.position.set(x, y, z);
+        this.arenaGroup.add(cap);
+      }
+      // Subtle Venetian cream horizontal molding band along perimeter walls
+      const moldingCaps: [number, number, number, number, number, number][] = [
+        [0, 3.15, -d * 0.5 + 0.33, w - 0.6, 0.14, 0.1],
+        [0, 3.15, d * 0.5 - 0.33, w - 0.6, 0.14, 0.1],
+        [-w * 0.5 + 0.33, 3.15, 0, 0.1, 0.14, d - 0.6],
+        [w * 0.5 - 0.33, 3.15, 0, 0.1, 0.14, d - 0.6],
+      ];
+      for (const [x, y, z, sx, sy, sz] of moldingCaps) {
+        const band = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), corniceMat);
+        band.position.set(x, y, z);
+        this.arenaGroup.add(band);
+      }
+
+      // Full Ascent A-Site specific landmarks (Plant boundary, 'A' floor stencil, Garden olive tree)
+      if (w >= 34 && d >= 38) {
+        const plantLineMat = new THREE.MeshBasicMaterial({
+          color: '#e5ded0',
+          transparent: true,
+          opacity: 0.52,
+        });
+        const plantRedMat = new THREE.MeshBasicMaterial({
+          color: '#ff4655',
+          transparent: true,
+          opacity: 0.55,
+        });
+        // A-Site plant zone border: X: -7.5 .. +6.5, Z: -7.8 .. +4.6
+        const borders: [number, number, number, number, boolean][] = [
+          [-0.5, -7.8, 14.0, 0.1, false],
+          [-0.5, 4.6, 14.0, 0.1, false],
+          [-7.5, -1.6, 0.1, 12.4, false],
+          [6.5, -1.6, 0.1, 12.4, false],
+          [-0.5, -7.65, 13.7, 0.06, true],
+          [-0.5, 4.45, 13.7, 0.06, true],
+        ];
+        for (const [bx, bz, bw, bd, isRed] of borders) {
+          const line = new THREE.Mesh(new THREE.PlaneGeometry(bw, bd), isRed ? plantRedMat : plantLineMat);
+          line.rotation.x = -Math.PI / 2;
+          line.position.set(bx, 0.015, bz);
+          this.arenaGroup.add(line);
+        }
+
+        // Crisp painted 'A' Site floor stencil between Generator and Dice
+        const aCanvas = document.createElement('canvas');
+        aCanvas.width = 128;
+        aCanvas.height = 128;
+        const actx = aCanvas.getContext('2d')!;
+        actx.clearRect(0, 0, 128, 128);
+        actx.strokeStyle = 'rgba(255, 70, 85, 0.65)';
+        actx.lineWidth = 6;
+        actx.strokeRect(10, 10, 108, 108);
+        actx.fillStyle = 'rgba(246, 240, 228, 0.78)';
+        actx.font = 'bold 84px sans-serif';
+        actx.textAlign = 'center';
+        actx.textBaseline = 'middle';
+        actx.fillText('A', 64, 68);
+        const aTex = new THREE.CanvasTexture(aCanvas);
+        aTex.colorSpace = THREE.SRGBColorSpace;
+        const aDecal = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.3, 2.3),
+          new THREE.MeshBasicMaterial({ map: aTex, transparent: true, depthWrite: false }),
+        );
+        aDecal.rotation.x = -Math.PI / 2;
+        aDecal.position.set(-1.1, 0.018, -2.0);
+        this.arenaGroup.add(aDecal);
+
+        // Iconic Venetian Tree & Stone Planter inside A-Tree / Garden (visible through Tree Doorway)
+        const treeGroup = new THREE.Group();
+        treeGroup.position.set(14.8, 0, 0.6);
+        const planter = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.15, 1.25, 0.55, 8),
+          corniceMat,
+        );
+        planter.position.y = 0.275;
+        const soil = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.96, 0.96, 0.08, 8),
+          new THREE.MeshStandardMaterial({ color: '#4d3b2b', roughness: 0.95 }),
+        );
+        soil.position.y = 0.54;
+        const trunk = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.18, 0.28, 2.6, 7),
+          new THREE.MeshStandardMaterial({ color: '#5c412d', roughness: 0.92 }),
+        );
+        trunk.position.y = 1.8;
+        const foliageMat = new THREE.MeshStandardMaterial({ color: '#486e41', roughness: 0.88 });
+        const foliageLightMat = new THREE.MeshStandardMaterial({ color: '#5b824e', roughness: 0.85 });
+        const crown1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 0), foliageMat);
+        crown1.position.set(0, 3.6, 0);
+        const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1, 0), foliageLightMat);
+        crown2.position.set(-0.7, 3.2, 0.5);
+        const crown3 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 0), foliageLightMat);
+        crown3.position.set(0.65, 3.3, -0.45);
+        treeGroup.add(planter, soil, trunk, crown1, crown2, crown3);
+        this.arenaGroup.add(treeGroup);
+      }
+    }
 
     // Kingdom architectural overhead rafters + softer skylight fixtures
     if (theme === 'kingdom') {
@@ -1022,6 +1168,8 @@ export class Engine3D {
     const detailTex = createWallPanelTexture('#e2e7ee', '#ffffff');
     detailTex.anisotropy = aniso;
     const liftTarget = new THREE.Color('#6f8096');
+    const radianiteTrimMat = new THREE.MeshBasicMaterial({ color: '#2ee6c5', transparent: true, opacity: 0.72 });
+    const genWarnMat = new THREE.MeshBasicMaterial({ color: '#eab308', transparent: true, opacity: 0.82 });
     for (const b of doc.blocks) {
       const [px, py, pz] = b.position;
       const [sx, sy, sz] = b.size;
@@ -1055,6 +1203,25 @@ export class Engine3D {
         );
         accent.position.set(px, py + sy * 0.5 - 0.06, pz);
         this.arenaGroup.add(accent);
+      } else if (theme === 'ascent' && b.material === 'metal') {
+        const hexLower = (b.color ?? '').toLowerCase();
+        if (hexLower === '#1d6f63' || hexLower === '#278274') {
+          // Radianite crate glowing cyan framing bands (Dice, Switch, Rafters box)
+          const band = new THREE.Mesh(
+            new THREE.BoxGeometry(sx + 0.04, 0.07, sz + 0.04),
+            radianiteTrimMat,
+          );
+          band.position.set(px, py + sy * 0.5 - 0.14, pz);
+          this.arenaGroup.add(band);
+        } else if (hexLower === '#3b4654') {
+          // Generator industrial warning band
+          const warn = new THREE.Mesh(
+            new THREE.BoxGeometry(sx + 0.04, 0.08, sz + 0.04),
+            genWarnMat,
+          );
+          warn.position.set(px, py - sy * 0.5 + 0.32, pz);
+          this.arenaGroup.add(warn);
+        }
       }
     }
   }
