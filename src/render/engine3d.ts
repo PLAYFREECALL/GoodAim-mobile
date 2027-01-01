@@ -1213,7 +1213,7 @@ export class Engine3D {
           );
           band.position.set(px, py + sy * 0.5 - 0.14, pz);
           this.arenaGroup.add(band);
-        } else if (hexLower === '#3b4654') {
+        } else if (hexLower === '#647488' || hexLower === '#3b4654') {
           // Generator industrial warning band
           const warn = new THREE.Mesh(
             new THREE.BoxGeometry(sx + 0.04, 0.08, sz + 0.04),

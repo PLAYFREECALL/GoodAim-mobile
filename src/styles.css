@@ -957,11 +957,15 @@ body {
 
 @media (max-width: 960px) {
   .hud-top-center {
-    left: 46%;
+    left: 118px;
+    right: 224px;
+    transform: none;
+    justify-content: center;
     gap: 7px;
-    padding: 3px 9px;
-    font-size: 9.5px;
-    letter-spacing: 0.03em;
+    padding: 3px 8px;
+    font-size: 9px;
+    letter-spacing: 0.02em;
+    overflow: hidden;
   }
   .hud-fps-pill {
     padding-left: 6px;
@@ -1134,15 +1138,6 @@ body {
   color: #ffffff;
   box-shadow: 0 0 14px rgba(24, 226, 181, 0.35);
 }
-.hud-defuse-btn.tap-btn {
-  border-color: var(--val-gold);
-  background: rgba(28, 22, 10, 0.84);
-  color: #fef08a;
-  padding: 8px 12px;
-}
-.hud-defuse-btn.tap-btn:active {
-  background: rgba(250, 204, 21, 0.35);
-}
 .hud-defuse-dist {
   padding: 4px 11px;
   font-size: 10.5px;
@@ -1151,13 +1146,6 @@ body {
   background: rgba(10, 15, 22, 0.72);
   border: 1px solid rgba(255, 70, 85, 0.42);
   color: #fca5a5;
-}
-.hud-defuse-bait {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  color: #facc15;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 @media (max-width: 960px) {
   .hud-defuse-panel {
@@ -1168,8 +1156,8 @@ body {
     height: 16px;
   }
   .hud-defuse-btn {
-    padding: 7px 12px;
-    font-size: 10px;
+    padding: 7px 14px;
+    font-size: 10.5px;
   }
 }
 

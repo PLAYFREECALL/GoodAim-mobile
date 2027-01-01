@@ -63,7 +63,7 @@ export const HUD_LAYOUT_PRESETS: Record<HudLayoutPresetId, HudLayoutConfig> = {
     topLeftFireZone: false,
     controls: {
       minimap: makeControl('minimap', 'Minimap', 'มินิแมพ', 0.085, 0.2, 92, 88),
-      errorGraph: makeControl('errorGraph', 'Error Graph', 'กราฟ Error', 0.255, 0.14, 92, 82),
+      errorGraph: makeControl('errorGraph', 'Error Graph', 'กราฟ Error', 0.255, 0.19, 92, 82),
       fireLeft: makeControl('fireLeft', 'Left Fire', 'ยิงซ้าย', 0.11, 0.45, 95, 78),
       joystick: makeControl('joystick', 'Joystick', 'จอยเดิน', 0.135, 0.74, 100, 75),
       walk: makeControl('walk', 'Walk', 'เดินช้า', 0.265, 0.82, 85, 80),

@@ -29,8 +29,8 @@ const PLASTER_SHADED = '#be9670';
 const TERRACOTTA = '#b35c3e';
 const RADIANITE_TEAL = '#1d6f63';
 const RADIANITE_LIGHT = '#278274';
-const GEN_STEEL = '#3b4654';
-const GEN_CAP = '#29323d';
+const GEN_STEEL = '#647488';
+const GEN_CAP = '#475569';
 const SHUTTER_IRON = '#364150';
 const CRATE_WOOD = '#a2774c';
 

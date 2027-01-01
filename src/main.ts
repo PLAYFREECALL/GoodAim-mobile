@@ -527,27 +527,15 @@ class GoodAimApp {
           this.haptics.kill(true);
         }
       },
-      onDefuseEvent: (kind, baitedCount) => {
+      onDefuseEvent: (kind) => {
         const isTh = this.store.get().basic.language === 'th';
-        if (kind === 'tap') {
-          this.sound.playDefuseStart();
-          this.haptics.tap();
-          this.toast(
-            baitedCount > 0
-              ? isTh
-                ? `แตะหลอก! บอท ${baitedCount} ตัวกำลังพีคมาเช็กเสียง`
-                : `FAKE DEFUSE! ${baitedCount} defender(s) baited`
-              : isTh
-                ? 'แตะ Spike หลอกเสียง!'
-                : 'DEFUSE TAP!',
-          );
-        } else if (kind === 'start') {
+        if (kind === 'tap' || kind === 'start') {
           this.sound.playDefuseStart();
           this.haptics.tap();
         } else if (kind === 'half') {
           this.sound.playDefuseHalf();
           this.haptics.headshot();
-          this.toast(isTh ? 'กู้ได้ครึ่งหลอดแล้ว! (50% Checkpoint)' : 'HALF DEFUSED! (50% Locked)');
+          this.toast(isTh ? 'HALF 50%!' : 'HALF 50%!');
         }
       },
       onCourseCleared: (runsCompleted) => {
