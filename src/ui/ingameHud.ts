@@ -21,7 +21,7 @@ export interface InGameHudCallbacks {
   onToggleGyroTouchLock?: () => void;
 }
 
-type PointerRole = 'joystick' | 'aim' | 'fireRight' | 'fireLeft' | 'jump' | 'crouch';
+type PointerRole = 'joystick' | 'aim' | 'fireRight' | 'fireLeft' | 'jump' | 'crouch' | 'defuse';
 
 /**
  * VALORANT Mobile Iconographic Multi-Touch In-Game HUD
@@ -57,6 +57,7 @@ export class InGameHudView {
   private lastVanishText = '';
   private lastGyroText = '';
   private lastCourseText = '';
+  private lastDefuseKey = '';
 
   private pointers = new Map<number, PointerRole>();
   private pendingUtilTap: { pointerId: number; el: HTMLElement; action: () => void } | null = null;
@@ -98,6 +99,7 @@ export class InGameHudView {
     this.lastVanishText = '';
     this.lastGyroText = '';
     this.lastCourseText = '';
+    this.lastDefuseKey = '';
     this.lastShotCount = -1;
     this.clearPointers();
     this.root.classList.remove('hidden');
@@ -166,6 +168,7 @@ export class InGameHudView {
     this.input.setButtonState('fireRight', false);
     this.input.setButtonState('jump', false);
     this.input.setButtonState('crouch', false);
+    this.input.setButtonState('defuse', false);
   }
 
   renderLayout(): void {
@@ -284,6 +287,24 @@ export class InGameHudView {
 
       <div class="hud-kill-banner hidden" id="hud-kill-banner" aria-hidden="true"></div>
 
+      <div class="hud-defuse-panel hidden" id="hud-defuse-panel">
+        <div class="hud-defuse-bait hidden" id="hud-defuse-bait"></div>
+        <div class="hud-defuse-bar-wrap hidden" id="hud-defuse-bar-wrap">
+          <div class="hud-defuse-fill" id="hud-defuse-fill"></div>
+          <div class="hud-defuse-half-tick"></div>
+          <div class="hud-defuse-label" id="hud-defuse-label">DEFUSING 0%</div>
+        </div>
+        <div class="hud-defuse-actions hidden" id="hud-defuse-actions">
+          <div role="button" class="hud-defuse-btn" id="hud-defuse-hold" aria-label="Hold to Defuse">
+            ${ICONS.spikeIcon}<span>${lang === 'th' ? 'กู้ SPIKE (ค้าง)' : 'DEFUSE (HOLD)'}</span>
+          </div>
+          <div role="button" class="hud-defuse-btn tap-btn" id="hud-defuse-tap" aria-label="Tap Fake Defuse">
+            <span>${lang === 'th' ? 'TAP หลอกเสียง' : 'TAP FAKE'}</span>
+          </div>
+        </div>
+        <div class="hud-defuse-dist hidden" id="hud-defuse-dist">SPIKE 0.0m</div>
+      </div>
+
       <div class="hud-floating hud-weapon-bar" style="${place('weaponBar')}">
         <div class="hud-hp-box">
           <span class="hud-armor inline-ico">${ICONS.shield}<span id="hud-armor">50</span></span>
@@ -296,7 +317,7 @@ export class InGameHudView {
       </div>
 
       <div class="hud-pc-hint" id="hud-pc-hint">
-        ${lang === 'th' ? 'คลิกกลางจอเพื่อล็อกเมาส์ | WASD เดิน | R รีโหลด | ESC ตั้งค่า' : 'Click center for Mouse Lock | WASD Move | R Reload | ESC Settings'}
+        ${lang === 'th' ? 'คลิกกลางจอเพื่อล็อกเมาส์ | WASD เดิน | E กู้ Spike | R รีโหลด | ESC ตั้งค่า' : 'Click center for Mouse Lock | WASD Move | E Defuse | R Reload | ESC Settings'}
       </div>
     `;
 
@@ -393,17 +414,79 @@ export class InGameHudView {
       const hasSpike = round.spikeMode !== null;
       spikePill.classList.toggle('hidden', !hasSpike);
       if (hasSpike) {
+        const halfTag = round.spikeHalfDefused ? ' • HALF' : '';
         const spikeTxt =
           round.spikeState === 'defusing'
-            ? `DEFUSING ${Math.round(round.spikeDefuseProgress * 100)}%`
+            ? `DEFUSING ${Math.round(round.spikeDefuseProgress * 100)}%${halfTag}`
             : round.spikeMode === 'retake'
-              ? `SPIKE ${round.spikeTimer.toFixed(1)}s • ${round.getSpikeDefendersLeft()} LEFT`
+              ? `SPIKE ${round.spikeTimer.toFixed(1)}s • ${round.getSpikeDefendersLeft()} LEFT${halfTag}`
               : `DEFEND ${round.spikeTimer.toFixed(1)}s`;
         if (spikeTxt !== this.lastSpikeText) {
           this.lastSpikeText = spikeTxt;
           const sv = this.root.querySelector('#hud-spike-val');
           if (sv) sv.textContent = spikeTxt;
           spikePill.style.color = round.spikeState === 'defusing' ? '#18e2b5' : round.spikeTimer <= 10 ? '#ff4655' : '#facc15';
+        }
+      }
+    }
+
+    const defusePanel = this.root.querySelector<HTMLElement>('#hud-defuse-panel');
+    if (defusePanel) {
+      const showRetakePanel =
+        round.spikeMode === 'retake' && (round.spikeState === 'active' || round.spikeState === 'defusing');
+      defusePanel.classList.toggle('hidden', !showRetakePanel);
+      if (showRetakePanel) {
+        const inRange = round.isPlayerInSpikeRange();
+        const dist = round.getDistanceToSpike();
+        const pct = Math.round(round.spikeDefuseProgress * 100);
+        const cleared = round.getSpikeDefendersLeft() <= 0 && round.bots.length === 0;
+        const defuseKey = `${inRange ? 1 : 0}|${round.spikeState}|${round.spikeIsPlayerDefusing ? 1 : 0}|${round.spikeHalfDefused ? 1 : 0}|${pct}|${round.spikeBaitedBots}|${dist.toFixed(1)}|${cleared ? 1 : 0}`;
+        if (defuseKey !== this.lastDefuseKey) {
+          this.lastDefuseKey = defuseKey;
+          const barWrap = this.root.querySelector<HTMLElement>('#hud-defuse-bar-wrap');
+          const fill = this.root.querySelector<HTMLElement>('#hud-defuse-fill');
+          const lbl = this.root.querySelector<HTMLElement>('#hud-defuse-label');
+          const actions = this.root.querySelector<HTMLElement>('#hud-defuse-actions');
+          const holdBtn = this.root.querySelector<HTMLElement>('#hud-defuse-hold');
+          const tapBtn = this.root.querySelector<HTMLElement>('#hud-defuse-tap');
+          const distEl = this.root.querySelector<HTMLElement>('#hud-defuse-dist');
+          const baitEl = this.root.querySelector<HTMLElement>('#hud-defuse-bait');
+
+          const showBar = round.spikeState === 'defusing' || round.spikeHalfDefused;
+          barWrap?.classList.toggle('hidden', !showBar);
+          if (fill) {
+            fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+            fill.classList.toggle('half', round.spikeHalfDefused);
+          }
+          if (lbl) {
+            lbl.textContent =
+              round.spikeState === 'defusing'
+                ? `DEFUSING ${pct}%${round.spikeHalfDefused ? ' (HALF)' : ''}`
+                : `HALF LOCKED 50%`;
+          }
+
+          const showActions = inRange && !cleared;
+          actions?.classList.toggle('hidden', !showActions);
+          holdBtn?.classList.toggle('holding', round.spikeIsPlayerDefusing);
+          tapBtn?.classList.toggle('hidden', cleared);
+
+          if (distEl) {
+            distEl.classList.toggle('hidden', inRange || cleared);
+            if (!inRange && !cleared) {
+              const isTh = this.store.get().basic.language === 'th';
+              distEl.textContent = isTh ? `SPIKE ${dist.toFixed(1)}m (เข้าใกล้เพื่อกู้/Tap)` : `SPIKE ${dist.toFixed(1)}m`;
+            }
+          }
+
+          if (baitEl) {
+            baitEl.classList.toggle('hidden', round.spikeBaitedBots <= 0);
+            if (round.spikeBaitedBots > 0) {
+              const isTh = this.store.get().basic.language === 'th';
+              baitEl.textContent = isTh
+                ? `BAITED • บอท ${round.spikeBaitedBots} ตัวกำลังพีคเช็กเสียง`
+                : `BAITED • ${round.spikeBaitedBots} DEFENDER(S) PEEKING`;
+            }
+          }
         }
       }
     }
@@ -873,7 +956,7 @@ export class InGameHudView {
       };
     }
 
-    const bindHold = (sel: string, role: 'fireLeft' | 'jump' | 'crouch') => {
+    const bindHold = (sel: string, role: 'fireLeft' | 'jump' | 'crouch' | 'defuse') => {
       const el = this.root.querySelector<HTMLElement>(sel);
       if (!el) return;
       el.onpointerdown = (e) => {
@@ -885,6 +968,8 @@ export class InGameHudView {
       };
     };
     bindHold('#hud-fire-left', 'fireLeft');
+    bindHold('#hud-defuse-hold', 'defuse');
+    onTap('#hud-defuse-tap', () => this.input.triggerTapDefuse());
     if (this.playerMovable) {
       bindHold('#hud-jump', 'jump');
       bindHold('#hud-crouch', 'crouch');

@@ -323,4 +323,60 @@ describe('GoodAim Valm — All 14 New Aim Training Modes & Features', () => {
       expect(moved).toBeGreaterThan(2.0);
     }
   });
+
+  it('Retake Spike supports Tap fake-defuse baiting, Hold defuse, and 50% Half-Defuse checkpoint', () => {
+    const entry = getScenarioById('retake-spike-ascent')!;
+    const events: string[] = [];
+    const results: RoundResult[] = [];
+    const round = new DrillRoundEngine(
+      entry,
+      { rank: 'off', recoilEnabled: false, infiniteAmmo: true },
+      {
+        onDefuseEvent: (kind) => events.push(kind),
+        onRoundComplete: (r) => results.push(r),
+      },
+      4040,
+    );
+
+    // Move player directly onto planted Spike
+    const sp = round.spikePosition!;
+    round.motion.position.x = sp.x + 0.6;
+    round.motion.position.z = sp.z + 0.6;
+    expect(round.isPlayerInSpikeRange()).toBe(true);
+
+    // 1. TAP Fake Defuse alerts up to 2 nearest defenders and makes them move toward the Spike
+    round.stepTick({ ...IDLE_INPUT, tapDefuse: true });
+    expect(events).toContain('tap');
+    const baited = round.bots.filter((b) => b.baitTimer > 0);
+    expect(baited.length).toBe(2);
+    const b0StartDist = Math.hypot(baited[0].position.x - sp.x, baited[0].position.z - sp.z);
+    for (let i = 0; i < 25; i++) round.advanceFrame(0.05, IDLE_INPUT);
+    const b0AfterDist = Math.hypot(baited[0].position.x - sp.x, baited[0].position.z - sp.z);
+    expect(b0AfterDist).toBeLessThan(b0StartDist - 0.5);
+
+    // 2. Short Hold (1.5s) then release -> resets back to 0%
+    for (let i = 0; i < 30; i++) round.advanceFrame(0.05, { ...IDLE_INPUT, defuse: true });
+    expect(round.spikeIsPlayerDefusing).toBe(true);
+    expect(round.spikeHalfDefused).toBe(false);
+    expect(round.spikeDefuseProgress).toBeGreaterThan(0.18);
+    round.stepTick({ ...IDLE_INPUT, defuse: false });
+    expect(round.spikeIsPlayerDefusing).toBe(false);
+    expect(round.spikeDefuseProgress).toBe(0);
+    expect(events).toContain('cancel');
+
+    // 3. Hold past 3.5s -> locks 50% Half-Defuse checkpoint, releasing keeps 50%
+    for (let i = 0; i < 74; i++) round.advanceFrame(0.05, { ...IDLE_INPUT, defuse: true });
+    expect(round.spikeHalfDefused).toBe(true);
+    expect(events).toContain('half');
+    round.stepTick({ ...IDLE_INPUT, defuse: false });
+    expect(round.spikeDefuseProgress).toBe(0.5);
+
+    // 4. Re-hold from 50% for ~3.6s -> completes full defuse (+3000)
+    for (let i = 0; i < 80 && !round.finished; i++) {
+      round.advanceFrame(0.05, { ...IDLE_INPUT, defuse: true });
+    }
+    expect(round.finished).toBe(true);
+    expect(results[0]?.spikeOutcome).toBe('defused');
+    expect(round.score).toBeGreaterThanOrEqual(3000);
+  });
 });

@@ -13,6 +13,8 @@ export interface FrameControlInput {
   crouch: boolean;
   jump: boolean;
   fire: boolean;
+  defuse?: boolean;
+  tapDefuse?: boolean;
   deltaYawDeg: number;
   deltaPitchDeg: number;
 }
@@ -47,6 +49,8 @@ export class UnifiedInputController {
   private btnCrouch = false;
   private btnJump = false;
   private btnWalkToggle = false;
+  private btnDefuse = false;
+  private pendingTapDefuse = false;
 
   private aimPointers = new Map<number, TrackedPointer>();
   private pendingTouchYaw = 0;
@@ -117,6 +121,8 @@ export class UnifiedInputController {
     this.btnCrouch = false;
     this.btnJump = false;
     this.btnWalkToggle = false;
+    this.btnDefuse = false;
+    this.pendingTapDefuse = false;
     this.aimPointers.clear();
     this.pendingMouseX = 0;
     this.pendingMouseY = 0;
@@ -135,7 +141,7 @@ export class UnifiedInputController {
   }
 
   setButtonState(
-    button: 'fireLeft' | 'fireRight' | 'crouch' | 'jump' | 'walkToggle',
+    button: 'fireLeft' | 'fireRight' | 'crouch' | 'jump' | 'walkToggle' | 'defuse',
     pressed: boolean,
   ): void {
     if (button === 'fireLeft') this.btnFireLeft = pressed;
@@ -143,6 +149,11 @@ export class UnifiedInputController {
     else if (button === 'crouch') this.btnCrouch = pressed;
     else if (button === 'jump') this.btnJump = pressed;
     else if (button === 'walkToggle' && pressed) this.btnWalkToggle = !this.btnWalkToggle;
+    else if (button === 'defuse') this.btnDefuse = pressed;
+  }
+
+  triggerTapDefuse(): void {
+    this.pendingTapDefuse = true;
   }
 
   isWalkToggled(): boolean {
@@ -249,6 +260,10 @@ export class UnifiedInputController {
       gyroPitch = gDelta.pitchDeg;
     }
 
+    const defuse = this.keys.has('KeyE') || this.btnDefuse;
+    const tapDefuse = this.pendingTapDefuse;
+    this.pendingTapDefuse = false;
+
     return {
       forward,
       right,
@@ -256,6 +271,8 @@ export class UnifiedInputController {
       crouch,
       jump,
       fire: firing,
+      defuse,
+      tapDefuse,
       deltaYawDeg: mouseYaw + touchYaw + gyroYaw,
       deltaPitchDeg: mousePitch + touchPitch + gyroPitch,
     };

@@ -50,6 +50,9 @@ export interface ActiveBot extends HitTarget {
   lastHitTime?: number;
   respawnTimer: number;
   hitsTaken: number;
+  // Tactical defuse sound bait state (Retake fake-defuse peek)
+  baitTimer: number;
+  baitTarget: Vec3 | null;
 }
 
 export interface ActiveFlash {
@@ -165,6 +168,8 @@ export function createBot(
     hitFlashTimer: 0,
     respawnTimer: 0,
     hitsTaken: 0,
+    baitTimer: 0,
+    baitTarget: null,
   };
 }
 
@@ -399,7 +404,29 @@ export function stepBotsAndFlashes(
     let wishX = 0;
     let wishZ = 0;
 
-    if (bot.archetype === 'strafe' || bot.archetype === 'duel') {
+    if (bot.baitTimer > 0 && bot.baitTarget && bot.shape === 'humanoid') {
+      bot.baitTimer = Math.max(0, bot.baitTimer - dt);
+      bot.crouchTarget = false;
+      const bx = bot.baitTarget.x - bot.position.x;
+      const bz = bot.baitTarget.z - bot.position.z;
+      const bDist = Math.hypot(bx, bz);
+      if (bDist > 2.2) {
+        const bInv = 1 / bDist;
+        wishX = bx * bInv;
+        wishZ = bz * bInv;
+        const blocked = stepBotPhysics(bot, wishX, wishZ, Math.min(5.4, Math.max(4.6, bot.strafeSpeed)), walls, dt);
+        if (blocked) {
+          // Smooth wall slide sidestep around Dice/Gen/Tree pillars while checking defuse
+          stepBotPhysics(bot, -wishZ * bot.strafeDir, wishX * bot.strafeDir, 4.4, walls, dt);
+        }
+      } else {
+        // Hold crisp counter-strafe stop near Spike to challenge the defuser
+        stepBotPhysics(bot, 0, 0, bot.strafeSpeed, walls, dt);
+      }
+      if (bot.baitTimer <= 0) {
+        bot.baitTarget = null;
+      }
+    } else if (bot.archetype === 'strafe' || bot.archetype === 'duel') {
       bot.patternTimer -= dt;
       if (bot.patternTimer <= 0) {
         bot.strafePattern = pickNextStrafePattern(rng, rank);

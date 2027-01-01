@@ -68,6 +68,7 @@ export interface RoundCallbacks {
   onRhythmHit?: (onBeat: boolean) => void;
   onSpikeBeep?: (urgent: boolean) => void;
   onSpikeStateChange?: (state: 'active' | 'defusing' | 'defused' | 'defended' | 'detonated') => void;
+  onDefuseEvent?: (kind: 'tap' | 'start' | 'half' | 'cancel', baitedCount: number) => void;
   onCourseCleared?: (runsCompleted: number) => void;
   onFootstep?: () => void;
   onLand?: () => void;
@@ -159,8 +160,13 @@ export class DrillRoundEngine {
   private lastKillTime = -99;
   // Spike Retake / Defend state
   spikeTimer = 0;
-  spikeDefuseProgress = 0; // 0..1 when retake clears all defenders
+  spikeDefuseProgress = 0; // 0..1
+  spikeHalfDefused = false;
+  spikeIsPlayerDefusing = false;
+  spikeBaitedBots = 0;
+  spikeBaitCooldown = 0;
   spikeState: 'none' | 'active' | 'defusing' | 'defused' | 'defended' | 'detonated' | 'failed' = 'none';
+  private prevDefuseHeld = false;
   private spikeRemainingDefenders = 0;
   private spikeBeepAccum = 0;
   // Overshoot / Undershoot bias telemetry
@@ -289,6 +295,63 @@ export class DrillRoundEngine {
     return this.spikeMode === 'retake' ? this.spikeRemainingDefenders : 0;
   }
 
+  getDistanceToSpike(): number {
+    if (!this.spikePosition) return Infinity;
+    return Math.hypot(
+      this.motion.position.x - this.spikePosition.x,
+      this.motion.position.z - this.spikePosition.z,
+    );
+  }
+
+  isPlayerInSpikeRange(): boolean {
+    if (this.spikeMode !== 'retake' || !this.spikePosition) return false;
+    const dx = this.motion.position.x - this.spikePosition.x;
+    const dy = Math.abs(this.motion.position.y - this.spikePosition.y);
+    const dz = this.motion.position.z - this.spikePosition.z;
+    return Math.hypot(dx, dz) <= 2.8 && dy <= 1.4;
+  }
+
+  private alertNearestDefendersToSpike(): number {
+    if (!this.spikePosition) return 0;
+    const alive = this.bots
+      .filter((b) => b.alive && b.shape === 'humanoid')
+      .map((b) => ({
+        bot: b,
+        dist: Math.hypot(
+          b.position.x - this.spikePosition!.x,
+          b.position.z - this.spikePosition!.z,
+        ),
+      }))
+      .sort((a, b) => a.dist - b.dist);
+
+    // Bait up to the 2 closest alive defenders so fake-defusing creates authentic 1v1 / trade peeks
+    let count = 0;
+    for (let i = 0; i < Math.min(2, alive.length); i++) {
+      const target = alive[i].bot;
+      target.baitTarget = { ...this.spikePosition };
+      target.baitTimer = this.rng.range(3.2, 4.6);
+      count++;
+    }
+    return count;
+  }
+
+  triggerTapDefuse(emitEvent = true): number {
+    if (
+      this.spikeMode !== 'retake' ||
+      !this.isPlayerInSpikeRange() ||
+      (this.spikeState !== 'active' && this.spikeState !== 'defusing') ||
+      this.spikeBaitCooldown > 0
+    ) {
+      return 0;
+    }
+    this.spikeBaitCooldown = 0.7;
+    const baited = this.alertNearestDefendersToSpike();
+    if (emitEvent) {
+      this.callbacks.onDefuseEvent?.('tap', baited);
+    }
+    return baited;
+  }
+
   getNextCourseCallout(): string {
     if (!this.isClearCourse) return '';
     const alive = this.bots.find((b) => b.alive && b.callout);
@@ -353,6 +416,8 @@ export class DrillRoundEngine {
     crouch: boolean;
     jump: boolean;
     fire: boolean;
+    defuse?: boolean;
+    tapDefuse?: boolean;
   }): void {
     if (this.paused || this.finished) return;
     const clamped = Math.min(0.05, Math.max(0, frameSeconds));
@@ -371,6 +436,8 @@ export class DrillRoundEngine {
     crouch: boolean;
     jump: boolean;
     fire: boolean;
+    defuse?: boolean;
+    tapDefuse?: boolean;
   }): void {
     if (this.paused || this.finished) return;
     this.tickCount++;
@@ -403,7 +470,12 @@ export class DrillRoundEngine {
       }
     }
 
-    // Tactical Spike Timer (Retake / Defend)
+    // Tactical Spike Timer + Real Tap / Hold Defuse & 50% Half-Defuse Checkpoint
+    let effectiveFire = input.fire;
+    let lockMoveForDefuse = false;
+    if (this.spikeBaitCooldown > 0) {
+      this.spikeBaitCooldown = Math.max(0, this.spikeBaitCooldown - TICK_DT);
+    }
     if (this.spikeMode && (this.spikeState === 'active' || this.spikeState === 'defusing')) {
       this.spikeTimer = Math.max(0, this.spikeTimer - TICK_DT);
       const beepPeriod =
@@ -414,15 +486,62 @@ export class DrillRoundEngine {
         this.callbacks.onSpikeBeep?.(this.spikeTimer <= 10);
       }
 
-      if (this.spikeMode === 'retake' && this.spikeState === 'defusing') {
-        this.spikeDefuseProgress = Math.min(1, this.spikeDefuseProgress + TICK_DT / 3.0);
+      if (this.spikeMode === 'retake') {
+        const allDefendersCleared = this.spikeRemainingDefenders <= 0 && this.bots.length === 0;
+        const inRange = this.isPlayerInSpikeRange();
+
+        // Explicit TAP (Fake Defuse) button triggers noise alert immediately
+        if (input.tapDefuse && inRange && !allDefendersCleared) {
+          this.triggerTapDefuse(true);
+        }
+
+        const wantDefuse = Boolean(input.defuse) && inRange && !input.fire;
+        const justStartedHold = wantDefuse && !this.prevDefuseHeld;
+        this.prevDefuseHeld = wantDefuse;
+
+        if (allDefendersCleared && this.spikeState === 'defusing') {
+          // Fast auto-finish once all 5 defenders are eliminated
+          this.spikeIsPlayerDefusing = false;
+          this.spikeDefuseProgress = Math.min(1, this.spikeDefuseProgress + TICK_DT / 3.0);
+        } else if (wantDefuse) {
+          if (justStartedHold) {
+            this.spikeIsPlayerDefusing = true;
+            this.spikeState = 'defusing';
+            this.spikeDefuseProgress = Math.max(
+              this.spikeDefuseProgress,
+              this.spikeHalfDefused ? 0.5 : 0,
+            );
+            const baited = !allDefendersCleared ? this.triggerTapDefuse(false) : 0;
+            this.callbacks.onDefuseEvent?.('start', baited);
+          }
+          lockMoveForDefuse = true;
+          effectiveFire = false;
+          this.spikeDefuseProgress = Math.min(1, this.spikeDefuseProgress + TICK_DT / 7.0);
+          if (!this.spikeHalfDefused && this.spikeDefuseProgress >= 0.5) {
+            this.spikeHalfDefused = true;
+            this.callbacks.onDefuseEvent?.('half', 0);
+          }
+        } else if (this.spikeIsPlayerDefusing) {
+          // Released Hold, fired gun, or stepped out of Spike range -> snap back to 0% or 50% checkpoint!
+          this.spikeIsPlayerDefusing = false;
+          if (!allDefendersCleared) {
+            this.spikeState = 'active';
+            this.spikeDefuseProgress = this.spikeHalfDefused ? 0.5 : 0;
+            this.callbacks.onDefuseEvent?.('cancel', 0);
+          }
+        }
+
         if (this.spikeDefuseProgress >= 1) {
+          this.spikeIsPlayerDefusing = false;
           this.spikeState = 'defused';
           this.score += 3000;
           this.callbacks.onSpikeStateChange?.('defused');
           this.finishRound(false);
           return;
         }
+
+        // Update live count of defenders actively peeking the defuse sound
+        this.spikeBaitedBots = this.bots.filter((b) => b.alive && b.baitTimer > 0).length;
       }
 
       if (this.spikeTimer <= 0) {
@@ -445,13 +564,13 @@ export class DrillRoundEngine {
     const spec = WEAPON_SPECS[this.weapon.weaponId];
     const isAds = this.weapon.zoomIndex > 0;
 
-    // 1. Player movement
+    // 1. Player movement (locked while actively sticking Defuse)
     const moveInput: MovementInput = {
-      forward: input.forward,
-      right: input.right,
+      forward: lockMoveForDefuse ? 0 : input.forward,
+      right: lockMoveForDefuse ? 0 : input.right,
       walk: input.walk,
       crouch: input.crouch,
-      jump: input.jump,
+      jump: lockMoveForDefuse ? false : input.jump,
       yaw: this.yaw,
     };
     stepPlayerMovement(
@@ -493,7 +612,7 @@ export class DrillRoundEngine {
     const fired = stepWeapon(
       this.weapon,
       this.motion,
-      input.fire,
+      effectiveFire,
       this.rng,
       infiniteAmmo,
       TICK_DT,

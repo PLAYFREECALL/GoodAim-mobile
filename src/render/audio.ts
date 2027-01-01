@@ -409,6 +409,73 @@ export class SoundEngine {
     osc.stop(now + 0.072);
   }
 
+  playDefuseStart(): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    // Iconic ascending tactical defuse-kit activation chime (audible bait cue)
+    for (const [offset, freq, dur] of [
+      [0, 660, 0.06],
+      [0.055, 990, 0.08],
+      [0.115, 1320, 0.11],
+    ] as const) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 0.26, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      osc.connect(g).connect(this.out);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    }
+  }
+
+  playDefuseHalf(): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    // Distinct metallic lock-in chime for 50% Spike checkpoint
+    for (const [offset, freq] of [
+      [0, 880],
+      [0.07, 1318.5],
+    ] as const) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 0.3, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
+      osc.connect(g).connect(this.out);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.18);
+    }
+  }
+
+  playDefuseComplete(): void {
+    if (!this.ctx || !this.out) return;
+    const vol = this.getGain('sfx');
+    if (vol <= 0.005) return;
+    const now = this.ctx.currentTime;
+    for (const [offset, freq] of [
+      [0, 587.33],
+      [0.06, 880],
+      [0.12, 1174.66],
+    ] as const) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 0.28, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.35);
+      osc.connect(g).connect(this.out);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.38);
+    }
+  }
+
   playVanishWhoosh(): void {
     if (!this.ctx || !this.out) return;
     const vol = this.getGain('sfx');
